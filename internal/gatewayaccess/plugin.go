@@ -55,16 +55,11 @@ const (
 )
 
 // Plugin serves access requests. It publishes the four outputs of the
-// hostname patterns, and it writes an HTTPRoute and a GRPCRoute for a
-// CamundaCluster and its CamundaOptimize, or an HTTPRoute for a
-// CamundaManagementCluster, from status.endpoints of the target, and one
-// policy for each policy template and each route. It deletes the routes and
-// the policies of a request that it no longer wants, and every route and
-// then every policy of a deleted request.
+// hostname patterns, and writes HTTPRoutes, GRPCRoutes, and policies of the
+// served kinds of policyKinds.
 type Plugin struct {
 	client client.Client
-	// reader reads the Gateway, its GatewayClass, and the certificate
-	// Secret, which the cache does not hold.
+	// reader reads from the API server, not from the cache.
 	reader                  client.Reader
 	reportCertificateExpiry bool
 	now                     func() time.Time
@@ -89,8 +84,8 @@ type access struct {
 // template that breaks a rule. Ready is False with the reason
 // WaitingForEndpoints until the target publishes endpoints, and with the
 // reason GatewayNotFound while the Gateway of the parameters or its
-// GatewayClass does not exist. Then it follows that Gateway for the routes,
-// and the controller of its GatewayClass for the policies.
+// GatewayClass does not exist. Then it follows what the controller of that
+// GatewayClass reports on the routes and the policies.
 func (p *Plugin) Reconcile(
 	ctx context.Context,
 	req pluginkit.Request[Params, map[string]string],
@@ -547,10 +542,8 @@ func routeHost(obj client.Object) string {
 	return string(hostnames[0])
 }
 
-// Delete deletes every route of the request, and then every policy of the
-// request. It returns an error while a route or a policy is still there, so
-// that pluginkit keeps the finalizer and retries. A policy stays while a route
-// is there, so that no route serves without its policies.
+// Delete deletes the routes of the request and its policies of the served
+// kinds. It returns an error while one of them is still there.
 func (p *Plugin) Delete(ctx context.Context, req pluginkit.Request[Params, map[string]string]) error {
 	live, err := listRoutes(ctx, p.reader, req.Object)
 	if err != nil {
@@ -577,11 +570,12 @@ func (p *Plugin) Delete(ctx context.Context, req pluginkit.Request[Params, map[s
 		return fmt.Errorf("waiting for the routes %s to be gone", strings.Join(names, ", "))
 	}
 
+	// A route must not serve without its policies, so they go after the last route.
 	return p.deleteEveryPolicy(ctx, req)
 }
 
-// deleteEveryPolicy deletes every policy of the request, and returns an error
-// while one is still there.
+// deleteEveryPolicy deletes the policies of the served kinds, and returns an
+// error while one is still there.
 func (p *Plugin) deleteEveryPolicy(ctx context.Context, req pluginkit.Request[Params, map[string]string]) error {
 	live, err := listPolicies(ctx, p.reader, req.Object, p.policyKinds)
 	if err != nil {
@@ -611,9 +605,8 @@ func (p *Plugin) deleteEveryPolicy(ctx context.Context, req pluginkit.Request[Pa
 	return nil
 }
 
-// Orphan deletes every route and then every policy of the request, as Delete
-// does. A route to a Service that goes with the target never stays, and a
-// policy never stays without its route.
+// Orphan deletes what Delete deletes.
 func (p *Plugin) Orphan(ctx context.Context, req pluginkit.Request[Params, map[string]string]) error {
+	// The Services of the routes go with the target, so a released route has no backend.
 	return p.Delete(ctx, req)
 }
