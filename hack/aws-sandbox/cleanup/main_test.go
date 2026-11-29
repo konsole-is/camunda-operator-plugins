@@ -20,10 +20,25 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancing"
+	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,10 +174,141 @@ func TestReadEnv(t *testing.T) {
 		"AWS_REGION": "eu-west-1", "AWS_KMS_REPLICA_REGION": "eu-central-1", "AWS_EKS_VPC_ID": "vpc-1",
 		"AWS_EKS_REPOSITORIES": "a,b", "AWS_EKS_SCHEDULE_GROUP": "c",
 	}
+	env["AWS_EKS_REPOSITORIES"] = ",a,,b,"
 	assert.Equal(t, sandbox.Env{
 		Region: "eu-west-1", ReplicaRegion: "eu-central-1", VPC: "vpc-1", Repositories: []string{"a", "b"},
 		ScheduleGroup: "c",
 	}, readEnv(func(name string) string { return env[name] }))
+}
+
+// awsStub answers each API call of a pass as an account without any resource
+// does, and keeps the hosts that the clients call. A call to a host that
+// contains refuse is refused.
+type awsStub struct {
+	refuse string
+	hosts  []string
+}
+
+func (s *awsStub) Do(req *http.Request) (*http.Response, error) {
+	s.hosts = append(s.hosts, req.URL.Host)
+	body, contentType := "{}", "application/json"
+	switch strings.Split(req.URL.Host, ".")[0] {
+	case "sts":
+		body = "<R><GetCallerIdentityResult><Account>111122223333</Account></GetCallerIdentityResult></R>"
+		contentType = "text/xml"
+	case "iam":
+		action, err := requestAction(req)
+		if err != nil {
+			return nil, err
+		}
+		body, contentType = "<R><"+action+"Result/></R>", "text/xml"
+	case "tagging":
+		// An empty CBOR map.
+		body, contentType = "\xa0", "application/cbor"
+	case "ec2", "elasticloadbalancing", "s3":
+		body, contentType = "<R/>", "text/xml"
+	}
+	code := http.StatusOK
+	if s.refuse != "" && strings.Contains(req.URL.Host, s.refuse) {
+		code, body = http.StatusForbidden, "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>"
+	}
+	return &http.Response{
+		StatusCode: code,
+		Header:     http.Header{"Content-Type": {contentType}, "Smithy-Protocol": {"rpc-v2-cbor"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+func requestAction(req *http.Request) (string, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return "", err
+	}
+	form, err := url.ParseQuery(string(body))
+	return form.Get("Action"), err
+}
+
+// clients are the clients of the SDK, which call the stub.
+func (s *awsStub) clients() sandbox.Clients {
+	return sandbox.NewClients(aws.Config{
+		Region:           "eu-west-1",
+		Credentials:      credentials.NewStaticCredentialsProvider("a", "b", ""),
+		HTTPClient:       s,
+		RetryMaxAttempts: 1,
+	})
+}
+
+// runFunction runs the function with the clients of the stub.
+func runFunction(t *testing.T, stub *awsStub) (answer map[string]int, log string, err error) {
+	t.Helper()
+	var out bytes.Buffer
+	answer, err = function(
+		t.Context(),
+		func(name string) string { return fullEnv()[name] },
+		func(context.Context, string) (sandbox.Clients, error) { return stub.clients(), nil },
+		&out,
+	)
+	return answer, out.String(), err
+}
+
+func TestFunctionSucceedsAfterACleanPass(t *testing.T) {
+	answer, log, err := runFunction(t, &awsStub{})
+	require.NoError(t, err, log)
+	assert.Equal(t, map[string]int{"failures": 0}, answer)
+	assert.Contains(t, log, "listed 0 EKS clusters\n")
+	assert.True(t, strings.HasSuffix(log, "pass done: 0 removals, 0 failures\n"), log)
+}
+
+func TestFunctionFailsAfterAFailedPass(t *testing.T) {
+	for _, service := range []string{"sts", "iam", "s3", "tagging", "ec2", "eks", "ecr", "logs", "scheduler"} {
+		answer, log, err := runFunction(t, &awsStub{refuse: service})
+		require.ErrorContains(t, err, "steps failed: ", service)
+		assert.Nil(t, answer, service)
+		assert.Contains(t, log, "pass done: 0 removals, ", service)
+	}
+}
+
+func TestFunctionFailsWithoutClients(t *testing.T) {
+	var out bytes.Buffer
+	_, err := function(
+		t.Context(),
+		func(name string) string { return fullEnv()[name] },
+		func(context.Context, string) (sandbox.Clients, error) {
+			return sandbox.Clients{}, errors.New("no credentials")
+		},
+		&out,
+	)
+	assert.ErrorContains(t, err, "no credentials")
+}
+
+func TestTheClientsOfARegionCallThatRegion(t *testing.T) {
+	ctx := t.Context()
+	stub := &awsStub{refuse: "."}
+	clients := stub.clients()
+	in := clients.In("eu-central-1")
+	_, _ = in.Tagging.GetResources(ctx, &resourcegroupstaggingapi.GetResourcesInput{})
+	_, _ = in.KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String("k")})
+	_, _ = in.EC2.DescribeRegions(ctx, &ec2.DescribeRegionsInput{})
+	_, _ = in.EKS.ListClusters(ctx, &eks.ListClustersInput{})
+	_, _ = in.ECR.DescribeImages(ctx, &ecr.DescribeImagesInput{RepositoryName: aws.String("r")})
+	_, _ = in.Logs.DescribeLogGroups(ctx, &cloudwatchlogs.DescribeLogGroupsInput{})
+	_, _ = in.Scheduler.ListSchedules(ctx, &scheduler.ListSchedulesInput{})
+	_, _ = in.ELB.DescribeLoadBalancers(ctx, &elasticloadbalancing.DescribeLoadBalancersInput{})
+	_, _ = in.ELBV2.DescribeLoadBalancers(ctx, &elasticloadbalancingv2.DescribeLoadBalancersInput{})
+	require.Len(t, stub.hosts, 9)
+	for _, host := range stub.hosts {
+		assert.Contains(t, host, ".eu-central-1.")
+	}
+
+	stub.hosts = nil
+	_, _ = clients.STS.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	_, _ = clients.S3.ListBuckets(ctx, &s3.ListBucketsInput{})
+	_, _ = clients.In("eu-west-1").KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String("k")})
+	require.Len(t, stub.hosts, 3)
+	for _, host := range stub.hosts {
+		assert.Contains(t, host, ".eu-west-1.", "the clients of one region do not change those of another")
+	}
 }
 
 func TestFunctionNeedsItsInputs(t *testing.T) {

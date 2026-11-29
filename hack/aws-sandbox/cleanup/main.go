@@ -52,6 +52,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -280,11 +281,12 @@ func need(env getenv, names ...string) error {
 }
 
 func readEnv(env getenv) sandbox.Env {
+	repositories := strings.Split(cmp.Or(env("AWS_EKS_REPOSITORIES"), defaultRepositories), ",")
 	return sandbox.Env{
 		Region:        env("AWS_REGION"),
 		ReplicaRegion: env("AWS_KMS_REPLICA_REGION"),
 		VPC:           env("AWS_EKS_VPC_ID"),
-		Repositories:  strings.Split(cmp.Or(env("AWS_EKS_REPOSITORIES"), defaultRepositories), ","),
+		Repositories:  slices.DeleteFunc(repositories, func(name string) bool { return name == "" }),
 		ScheduleGroup: cmp.Or(env("AWS_EKS_SCHEDULE_GROUP"), defaultScheduleGroup),
 	}
 }
