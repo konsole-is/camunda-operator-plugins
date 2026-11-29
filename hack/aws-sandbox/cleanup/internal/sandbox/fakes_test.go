@@ -17,6 +17,7 @@ limitations under the License.
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -105,6 +106,10 @@ type fakePolicy struct {
 
 type fakeBucket struct {
 	created time.Time
+	// region is the region of the bucket. Empty is home.
+	region string
+	// unnamed makes the listing leave out the region.
+	unnamed bool
 	tags    []s3types.Tag
 	// objects maps a version ID to a key. A version ID that starts with m is
 	// a delete marker.
@@ -172,11 +177,11 @@ func (c *cloud) region(name string) *fakeRegion {
 }
 
 func (c *cloud) clients() Clients {
-	return Clients{IAM: fakeIAM{c}, S3: fakeS3{c}, STS: fakeSTS{c}, In: func(region string) Regional {
+	return Clients{IAM: fakeIAM{c}, STS: fakeSTS{c}, In: func(region string) Regional {
 		c.visited = append(c.visited, region)
 		r := c.region(region)
 		return Regional{
-			Tagging: fakeTagging{c, r}, KMS: fakeKMS{c, r}, EC2: fakeEC2{c, r}, EKS: fakeEKS{c, r},
+			S3: fakeS3{c, r}, Tagging: fakeTagging{c, r}, KMS: fakeKMS{c, r}, EC2: fakeEC2{c, r}, EKS: fakeEKS{c, r},
 			ECR: fakeECR{c, r}, Logs: fakeLogs{c, r}, Scheduler: fakeScheduler{c, r},
 			ELB: fakeELB{c, r}, ELBV2: fakeELBV2{c, r},
 		}
@@ -576,7 +581,21 @@ func providerARN(run string) string {
 	return "arn:aws:iam::" + account + ":oidc-provider/b.s3.eu-west-1.amazonaws.com/" + run
 }
 
-type fakeS3 struct{ c *cloud }
+type fakeS3 struct {
+	c *cloud
+	r *fakeRegion
+}
+
+// call is the call of one bucket. S3 redirects a call to a wrong region.
+func (f fakeS3) call(ctx context.Context, op, bucket string) error {
+	if err := f.c.call(ctx, op, bucket); err != nil {
+		return err
+	}
+	if cmp.Or(f.c.buckets[bucket].region, home) != f.r.name {
+		return apiError("PermanentRedirect")
+	}
+	return nil
+}
 
 func (f fakeS3) ListBuckets(
 	ctx context.Context, in *s3.ListBucketsInput, _ ...func(*s3.Options),
@@ -584,12 +603,19 @@ func (f fakeS3) ListBuckets(
 	if err := f.c.call(ctx, "ListBuckets", "", in.ContinuationToken); err != nil {
 		return nil, err
 	}
-	names, next := page(sortedKeys(f.c.buckets), in.ContinuationToken)
+	found := slices.DeleteFunc(sortedKeys(f.c.buckets), func(name string) bool {
+		return !strings.HasPrefix(name, aws.ToString(in.Prefix))
+	})
+	names, next := page(found, in.ContinuationToken)
 	out := &s3.ListBucketsOutput{ContinuationToken: next}
 	for _, name := range names {
-		out.Buckets = append(out.Buckets, s3types.Bucket{
-			Name: aws.String(name), CreationDate: aws.Time(f.c.buckets[name].created),
-		})
+		bucket := f.c.buckets[name]
+		listed := s3types.Bucket{Name: aws.String(name), CreationDate: aws.Time(bucket.created)}
+		// S3 names the region only in the answer to a request with a parameter.
+		if !bucket.unnamed && (in.Prefix != nil || in.MaxBuckets != nil || in.ContinuationToken != nil) {
+			listed.BucketRegion = aws.String(cmp.Or(bucket.region, home))
+		}
+		out.Buckets = append(out.Buckets, listed)
 	}
 	return out, nil
 }
@@ -597,7 +623,7 @@ func (f fakeS3) ListBuckets(
 func (f fakeS3) GetBucketTagging(
 	ctx context.Context, in *s3.GetBucketTaggingInput, _ ...func(*s3.Options),
 ) (*s3.GetBucketTaggingOutput, error) {
-	if err := f.c.call(ctx, "GetBucketTagging", *in.Bucket); err != nil {
+	if err := f.call(ctx, "GetBucketTagging", *in.Bucket); err != nil {
 		return nil, err
 	}
 	tags := f.c.buckets[*in.Bucket].tags
@@ -610,7 +636,7 @@ func (f fakeS3) GetBucketTagging(
 func (f fakeS3) ListObjectVersions(
 	ctx context.Context, in *s3.ListObjectVersionsInput, _ ...func(*s3.Options),
 ) (*s3.ListObjectVersionsOutput, error) {
-	if err := f.c.call(ctx, "ListObjectVersions", *in.Bucket, in.KeyMarker); err != nil {
+	if err := f.call(ctx, "ListObjectVersions", *in.Bucket); err != nil {
 		return nil, err
 	}
 	out := &s3.ListObjectVersionsOutput{}
@@ -638,7 +664,7 @@ func (f fakeS3) ListObjectVersions(
 func (f fakeS3) DeleteObjects(
 	ctx context.Context, in *s3.DeleteObjectsInput, _ ...func(*s3.Options),
 ) (*s3.DeleteObjectsOutput, error) {
-	if err := f.c.call(ctx, "DeleteObjects", *in.Bucket); err != nil {
+	if err := f.call(ctx, "DeleteObjects", *in.Bucket); err != nil {
 		return nil, err
 	}
 	bucket := f.c.buckets[*in.Bucket]
@@ -664,7 +690,7 @@ func (f fakeS3) DeleteObjects(
 func (f fakeS3) DeleteBucket(
 	ctx context.Context, in *s3.DeleteBucketInput, _ ...func(*s3.Options),
 ) (*s3.DeleteBucketOutput, error) {
-	if err := f.c.call(ctx, "DeleteBucket", *in.Bucket); err != nil {
+	if err := f.call(ctx, "DeleteBucket", *in.Bucket); err != nil {
 		return nil, err
 	}
 	if len(f.c.buckets[*in.Bucket].objects) > 0 {

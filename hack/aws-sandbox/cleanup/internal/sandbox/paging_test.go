@@ -19,6 +19,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -245,6 +246,6 @@ func TestAnEKSRunReadsOnlyTheRegionOfTheSandbox(t *testing.T) {
 		p := newPass(c)
 		require.Equal(t, replica, p.Env.ReplicaRegion, "AWS_KMS_REPLICA_REGION is set")
 		run(c, p)
-		assert.Equal(t, []string{home}, c.visited, name)
+		assert.Equal(t, []string{home}, slices.Compact(c.visited), name)
 	}
 }

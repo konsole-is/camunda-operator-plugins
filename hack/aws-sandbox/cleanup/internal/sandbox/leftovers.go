@@ -74,7 +74,7 @@ func Leftovers(
 		return false
 	}
 
-	r.account(ctx, clients, account)
+	r.account(ctx, clients, env, account)
 	if opts.EKS {
 		r.eks(ctx, clients.In(env.Region), env)
 	}
@@ -84,7 +84,7 @@ func Leftovers(
 	return !r.failed
 }
 
-func (r *report) account(ctx context.Context, clients Clients, account string) {
+func (r *report) account(ctx context.Context, clients Clients, env Env, account string) {
 	// The dash after the run ID keeps cpo-ci-1-1-10 out of the run cpo-ci-1-1-1.
 	ofRun := func(name string) bool { return strings.HasPrefix(name, r.run+"-") }
 
@@ -112,7 +112,7 @@ func (r *report) account(ctx context.Context, clients Clients, account string) {
 		return strings.HasSuffix(arn, "/"+r.run)
 	}), err)
 
-	buckets, err := listBuckets(ctx, clients.S3)
+	buckets, err := listBuckets(ctx, clients.In(env.Region).S3)
 	r.left("bucket", filter(namesOf(buckets, func(b s3types.Bucket) *string { return b.Name }), ofRun), err)
 }
 

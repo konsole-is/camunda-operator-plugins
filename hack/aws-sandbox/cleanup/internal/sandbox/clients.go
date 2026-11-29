@@ -335,7 +335,6 @@ type ELBV2 interface {
 // Clients are the AWS clients of the cleanup.
 type Clients struct {
 	IAM IAM
-	S3  S3
 	STS STS
 	// In gives the clients of the services of one region.
 	In func(region string) Regional
@@ -344,6 +343,7 @@ type Clients struct {
 // Regional are the clients of the services that the cleanup reads in more
 // than one region, or only in AWS_REGION.
 type Regional struct {
+	S3        S3
 	Tagging   Tagging
 	KMS       KMS
 	EC2       EC2
@@ -359,12 +359,12 @@ type Regional struct {
 func NewClients(cfg aws.Config) Clients {
 	return Clients{
 		IAM: iam.NewFromConfig(cfg),
-		S3:  s3.NewFromConfig(cfg),
 		STS: sts.NewFromConfig(cfg),
 		In: func(region string) Regional {
 			in := cfg.Copy()
 			in.Region = region
 			return Regional{
+				S3:        s3.NewFromConfig(in),
 				Tagging:   resourcegroupstaggingapi.NewFromConfig(in),
 				KMS:       kms.NewFromConfig(in),
 				EC2:       ec2.NewFromConfig(in),

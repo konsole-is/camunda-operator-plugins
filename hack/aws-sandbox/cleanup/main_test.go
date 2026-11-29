@@ -287,6 +287,7 @@ func TestTheClientsOfARegionCallThatRegion(t *testing.T) {
 	stub := &awsStub{refuse: "."}
 	clients := stub.clients()
 	in := clients.In("eu-central-1")
+	_, _ = in.S3.ListBuckets(ctx, &s3.ListBucketsInput{})
 	_, _ = in.Tagging.GetResources(ctx, &resourcegroupstaggingapi.GetResourcesInput{})
 	_, _ = in.KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String("k")})
 	_, _ = in.EC2.DescribeRegions(ctx, &ec2.DescribeRegionsInput{})
@@ -296,16 +297,15 @@ func TestTheClientsOfARegionCallThatRegion(t *testing.T) {
 	_, _ = in.Scheduler.ListSchedules(ctx, &scheduler.ListSchedulesInput{})
 	_, _ = in.ELB.DescribeLoadBalancers(ctx, &elasticloadbalancing.DescribeLoadBalancersInput{})
 	_, _ = in.ELBV2.DescribeLoadBalancers(ctx, &elasticloadbalancingv2.DescribeLoadBalancersInput{})
-	require.Len(t, stub.hosts, 9)
+	require.Len(t, stub.hosts, 10)
 	for _, host := range stub.hosts {
 		assert.Contains(t, host, ".eu-central-1.")
 	}
 
 	stub.hosts = nil
 	_, _ = clients.STS.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	_, _ = clients.S3.ListBuckets(ctx, &s3.ListBucketsInput{})
 	_, _ = clients.In("eu-west-1").KMS.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String("k")})
-	require.Len(t, stub.hosts, 3)
+	require.Len(t, stub.hosts, 2)
 	for _, host := range stub.hosts {
 		assert.Contains(t, host, ".eu-west-1.", "the clients of one region do not change those of another")
 	}
@@ -333,7 +333,7 @@ func TestLoadClientsMakesAClientOfEachService(t *testing.T) {
 	assert.Equal(t, aws.RetryModeAdaptive, client.Options().RetryMode)
 	in := clients.In("eu-central-1")
 	for _, regional := range []any{
-		in.Tagging, in.KMS, in.EC2, in.EKS, in.ECR, in.Logs, in.Scheduler, in.ELB, in.ELBV2, clients.S3, clients.STS,
+		in.Tagging, in.KMS, in.EC2, in.EKS, in.ECR, in.Logs, in.Scheduler, in.ELB, in.ELBV2, in.S3, clients.STS,
 	} {
 		assert.NotNil(t, regional)
 	}

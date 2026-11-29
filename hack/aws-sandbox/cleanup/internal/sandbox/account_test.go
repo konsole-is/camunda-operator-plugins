@@ -420,6 +420,49 @@ func TestSweepBuckets(t *testing.T) {
 	})
 }
 
+func TestSweepBucketsInOtherRegions(t *testing.T) {
+	bucket := func(region string) *fakeBucket {
+		return &fakeBucket{
+			created: old, region: region, objects: map[string]string{"v1": "a"},
+			tags: []s3types.Tag{{Key: aws.String("cpo-ci-run"), Value: aws.String(oneRun)}},
+		}
+	}
+	for name, sel := range map[string]Selection{"by age": OlderThan(6, now), "of a run": ofRun(t, oneRun)} {
+		t.Run(name+", two buckets in two regions", func(t *testing.T) {
+			c := newCloud()
+			c.buckets["cpo-ci-1-1-1-a"] = bucket("eu-north-1")
+			c.buckets["cpo-ci-1-1-1-b"] = bucket(home)
+			c.buckets["cpo-ci-1-1-1-c"] = bucket("eu-north-1")
+			_, err := sweepAccount(t, c, sel)
+			require.NoError(t, err)
+			assert.Empty(t, c.buckets)
+		})
+		t.Run(name+", a listing without the region", func(t *testing.T) {
+			c := newCloud()
+			c.buckets["cpo-ci-1-1-1-a"] = bucket("")
+			c.buckets["cpo-ci-1-1-1-a"].unnamed = true
+			_, err := sweepAccount(t, c, sel)
+			require.NoError(t, err)
+			assert.Empty(t, c.buckets)
+		})
+		t.Run(name+", a role that may not act in the region", func(t *testing.T) {
+			c := newCloud()
+			c.buckets["cpo-ci-1-1-1-a"] = bucket("eu-north-1")
+			c.buckets["cpo-ci-1-1-1-b"] = bucket(home)
+			for _, op := range []string{"GetBucketTagging", "ListObjectVersions", "DeleteBucket"} {
+				c.fail[op+" cpo-ci-1-1-1-a"] = apiError("AccessDenied")
+			}
+			_, err := sweepAccount(t, c, sel)
+			assert.Equal(t, []string{"cpo-ci-1-1-1-a"}, sortedKeys(c.buckets), "the other bucket still goes")
+			if name == "by age" {
+				require.ErrorContains(t, err, "1 steps failed: remove bucket cpo-ci-1-1-1-a")
+			} else {
+				require.NoError(t, err, "tags that the role may not read belong to no run")
+			}
+		})
+	}
+}
+
 func TestSweepKeysOfARun(t *testing.T) {
 	t.Run("a key of the run that the tagging API lists", func(t *testing.T) {
 		c := newCloud()

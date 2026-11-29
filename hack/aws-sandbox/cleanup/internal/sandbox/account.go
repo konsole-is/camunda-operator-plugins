@@ -17,6 +17,7 @@ limitations under the License.
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -295,15 +296,17 @@ func listProviders(ctx context.Context, client IAM) ([]string, error) {
 }
 
 func (p *Pass) buckets(ctx context.Context, sel Selection) {
-	buckets, err := listBuckets(ctx, p.Clients.S3)
+	buckets, err := listBuckets(ctx, p.Clients.In(p.Env.Region).S3)
 	if !p.listed("buckets", "buckets of runs", len(buckets), err) {
 		return
 	}
 
 	for _, bucket := range buckets {
 		name, created := aws.ToString(bucket.Name), aws.ToTime(bucket.CreationDate)
+		// The SDK does not follow the redirect of S3 to the region of a bucket.
+		client := p.Clients.In(cmp.Or(aws.ToString(bucket.BucketRegion), p.Env.Region)).S3
 		remove := func(run string) {
-			p.remove("bucket", name, sel.age(run, created), func() error { return p.deleteBucket(ctx, name) })
+			p.remove("bucket", name, sel.age(run, created), func() error { return p.deleteBucket(ctx, client, name) })
 		}
 		// A sweep by age takes an old bucket with and without a run tag,
 		// because the boundary cannot keep a run from replacing the tags.
@@ -314,7 +317,7 @@ func (p *Pass) buckets(ctx context.Context, sel Selection) {
 		if sel.run == "" {
 			continue
 		}
-		run, err := p.bucketRun(ctx, name)
+		run, err := bucketRun(ctx, client, name)
 		if p.step("read the tags of bucket "+name, err) && sel.matches(run, created) {
 			remove(run)
 		}
@@ -325,7 +328,11 @@ func (p *Pass) buckets(ctx context.Context, sel Selection) {
 func listBuckets(ctx context.Context, client S3) ([]s3types.Bucket, error) {
 	buckets, err := collect(
 		ctx,
-		s3.NewListBucketsPaginator(client, &s3.ListBucketsInput{}),
+		// S3 names the region of each bucket only for a request with a parameter.
+		s3.NewListBucketsPaginator(client, &s3.ListBucketsInput{
+			Prefix:     aws.String(rules.RunPrefix),
+			MaxBuckets: aws.Int32(1000),
+		}),
 		func(o *s3.ListBucketsOutput) []s3types.Bucket { return o.Buckets },
 	)
 	return slices.DeleteFunc(buckets, func(b s3types.Bucket) bool {
@@ -336,8 +343,8 @@ func listBuckets(ctx context.Context, client S3) ([]s3types.Bucket, error) {
 // bucketRun returns the value of the run tag of a bucket. A bucket without
 // tags has none. The EKS role cannot read the tags of a bucket, and its run
 // has no bucket.
-func (p *Pass) bucketRun(ctx context.Context, name string) (string, error) {
-	out, err := p.Clients.S3.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: aws.String(name)})
+func bucketRun(ctx context.Context, client S3, name string) (string, error) {
+	out, err := client.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: aws.String(name)})
 	if awskit.IsNotConfigured(err) || awskit.IsAccessDenied(err) {
 		return "", nil
 	}
@@ -347,8 +354,8 @@ func (p *Pass) bucketRun(ctx context.Context, name string) (string, error) {
 	return runTag(out.TagSet, s3Tag), nil
 }
 
-func (p *Pass) deleteBucket(ctx context.Context, name string) error {
-	client, bucket := p.Clients.S3, aws.String(name)
+func (p *Pass) deleteBucket(ctx context.Context, client S3, name string) error {
+	bucket := aws.String(name)
 	for deadline := time.Now().Add(bucketTime); p.Wait || time.Now().Before(deadline); {
 		page, err := client.ListObjectVersions(
 			ctx,
