@@ -3,15 +3,9 @@ name: AWS sandbox
 # Removes what CI runs left in the AWS sandbox account: every resource with
 # the tag cpo-ci-run that is older than six hours, and every EKS cluster,
 # node, volume, and image of an EKS run that is older than two hours. A
-# cancelled run cannot clean up after itself. A pull request of this
-# repository that changes the sweep runs the job sweep too. The function
-# cpo-sandbox-sweep of terraform/aws-sandbox runs the same sweep in AWS once
+# cancelled run cannot clean up after itself. The function cpo-sandbox-sweep of terraform/aws-sandbox runs the same sweep in AWS once
 # an hour, and this workflow is its fallback. See hack/aws-sandbox/README.md.
 on:
-  pull_request:
-    paths:
-      - .github/workflows/aws-sandbox.yml
-      - hack/aws-sandbox/**
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
@@ -28,11 +22,7 @@ permissions:
 jobs:
   sweep:
     name: Sweep the AWS sandbox
-    # GitHub gives a pull request from a fork no OIDC token.
-    if: >-
-      github.repository == 'konsole-is/camunda-operator-plugins' &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository == 'konsole-is/camunda-operator-plugins'
     runs-on: ubuntu-latest
     # Runs of the trusted user need no approval. Each other run waits for an
     # approval in aws-sandbox-review. The CI role checks the actor too.
@@ -62,7 +52,6 @@ jobs:
       github.repository == 'konsole-is/camunda-operator-plugins' &&
       vars.AWS_EKS_SANDBOX == 'true' &&
       github.actor_id == vars.AWS_SANDBOX_ACTOR_ID &&
-      github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45

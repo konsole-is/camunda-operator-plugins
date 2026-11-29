@@ -48,18 +48,18 @@ A maintainer approves a plugin when all of these rules are true:
 
 ## 6. The conformance job
 
-The workflow `.github/workflows/conformance.yml` has one job for each plugin, or for each set of a plugin. A set is one way to install a plugin, with its own files in `test/conformance/<plugin>/<set>/`, and one row of a matrix. The job creates a kind cluster, installs the operator from its chart, installs the chart of the plugin, and runs the conformance suite of the operator against the registrations of the plugin. The operator is built from the commit that the api module of `go.mod` names.
+The workflows `.github/workflows/conformance.yml` and `.github/workflows/aws-conformance.yml` have one job for each plugin, or for each set of a plugin. A set is one way to install a plugin, with its own files in `test/conformance/<plugin>/<set>/`, and one row of a matrix. The job creates a kind cluster, installs the operator from its chart, installs the chart of the plugin, and runs the conformance suite of the operator against the registrations of the plugin. The operator is built from the commit that the api module of `go.mod` names.
 
-The workflow has two matrices:
+Each workflow has one matrix:
 
-- The job `conformance`, with the check `Conformance of <check>`, is for a plugin or a set that needs only the kind cluster. It runs on each push to `main` and on each pull request. The row of the set `ebs-only` of the plugin `aws` keeps the check name `Conformance of aws-ebs`.
-- The job `conformance-aws`, with the check `Conformance of aws (<set>) in the AWS sandbox`, is for a set that calls AWS. It runs against the AWS sandbox account. See [The AWS jobs](#the-aws-jobs).
+- The job `conformance` of `conformance.yml`, with the check `Conformance of <check>`, is for a plugin or a set that needs only the kind cluster. It runs on each push to `main` and on each pull request. The row of the set `ebs-only` of the plugin `aws` keeps the check name `Conformance of aws-ebs`.
+- The job `conformance-aws` of `aws-conformance.yml`, with the check `Conformance of aws (<set>) in the AWS sandbox`, is for a set that calls AWS. It runs against the AWS sandbox account. See [The AWS jobs](#the-aws-jobs).
 
-On a pull request that changes only the docs, Markdown files, or the files of other plugins, a job that runs stops after its first steps, and its check passes. An AWS job stops on more pull requests than that. See [The AWS jobs](#the-aws-jobs).
+On a pull request that changes only the docs, Markdown files, or the files of other plugins, a job of `conformance` stops after its first steps, and its check passes.
 
 To add the job of a new plugin:
 
-1. Add one row `{check: <plugin>, plugin: <plugin>}` to `matrix.include` of the job `conformance` in `.github/workflows/conformance.yml`. The plugin is the directory name in `cmd/`, and the check is the name that the ruleset of `main` requires. For each set, add a row with `set: <set>` and a check name of its own. For a set that calls AWS, add the set to `matrix.set` of the job `conformance-aws` instead.
+1. Add one row `{check: <plugin>, plugin: <plugin>}` to `matrix.include` of the job `conformance` in `.github/workflows/conformance.yml`. The plugin is the directory name in `cmd/`, and the check is the name that the ruleset of `main` requires. For each set, add a row with `set: <set>` and a check name of its own. For a set that calls AWS, add the set to `matrix.set` of the job `conformance-aws` in `.github/workflows/aws-conformance.yml` instead.
 2. Add the directory `test/conformance/<plugin>/`, or one directory `test/conformance/<plugin>/<set>/` for each set, with these files:
 
     | File | What it holds |
@@ -96,9 +96,13 @@ The job fails on a file that names one of these variables when the variable has 
 
 The AWS plugins run against a real AWS sandbox account. A job gets the credentials of a CI role from GitHub with OIDC. No access key exists. `terraform/aws-sandbox/README.md` tells how the account is set up and what a job can do there.
 
-The AWS jobs run on each push to `main`, when a maintainer starts the workflow by hand, and on a pull request that the trusted user of the sandbox opened from a branch of this repository and pushed. The trusted user is the GitHub user whose ID is the repository variable `AWS_SANDBOX_ACTOR_ID`. Every other pull request skips them, and its AWS checks show as skipped: a pull request of another person, a pull request of the trusted user that another person pushed to, a pull request from a fork, and the pull requests of Renovate. A reopen of a pull request also skips them. Such a pull request gets no AWS credentials and waits for no approval in the environment `aws-sandbox-review`. Its AWS jobs run on `main` after the merge. A maintainer who read the change can run them before the merge on a branch of this repository, with `gh workflow run Conformance --ref <branch>`.
+The workflow `.github/workflows/aws-conformance.yml` holds the AWS jobs. No push starts them, because AWS keeps each KMS key of a run for at least 7 days, and a full run creates 21. They run:
 
-AWS keeps each KMS key of a run for at least 7 days, so on a pull request an AWS job tests only a change to what it covers: the code and the chart of `aws`, the shared packages, and the files of its sets. `hack/aws-sandbox/scope.sh` holds the list. A change to a cleanup script of `hack/aws-sandbox/`, to the `Makefile`, to the kind setup, or to the Terraform code does not start a run. For a run before the merge of such a change, start the workflow by hand on its branch.
+- Each week on `main`.
+- When a maintainer starts them by hand, with `gh workflow run "AWS conformance" --ref <branch>`.
+- Once on a pull request from a branch of this repository, when the trusted user of the sandbox adds the label `aws-sandbox` to it. A later push does not run them again. To run them again, remove the label and add it again. The trusted user is the GitHub user whose ID is the repository variable `AWS_SANDBOX_ACTOR_ID`.
+
+A run executes the code of the branch with the credentials of the sandbox, so read the change first. Add the label before the merge of a change to the AWS plugins, their chart, the shared packages, or `hack/aws-sandbox/`.
 
 Each AWS job is one run with its own run ID, `cpo-ci-<GitHub run>-<attempt>-<row>`. The job:
 
@@ -108,11 +112,11 @@ Each AWS job is one run with its own run ID, `cpo-ci-<GitHub run>-<attempt>-<row
 4. Runs the suites and `check.sh`.
 5. Deletes the kind cluster, and runs `hack/aws-sandbox/teardown.sh`, also when an earlier step failed. The step fails when the run left a role, a managed policy, an OIDC provider, or a bucket.
 
-The job `awskit-sandbox`, with the check `Fakes against the AWS sandbox`, tests the fakes of `pkg/awskit/awsfake` that the envtest suites of the AWS plugins use. The `*_cases_test.go` files of `pkg/awskit` hold shared cases: each case checks one behavior of an AWS API that awskit or a plugin relies on, such as an error code or the size of a page. To add a case, add it to the list of its service in those files, such as `iamCases` or `s3BucketCases`. `make test` runs the cases against the fakes. The job runs the same cases against the sandbox. It has the same triggers, credentials, and run ID rules as the other AWS jobs, but no kind cluster. Its run ID ends in `-awskit`. At the end it runs `hack/aws-sandbox/teardown.sh`, also when the cases failed. On a pull request, it runs only when the change touches `pkg/awskit/`, `go.mod`, `go.sum`, or the workflow, and it leaves out the KMS cases when the change touches only the code of another AWS service. When the job fails because a fake answers otherwise than AWS, change the fake, not the case. A case that the sandbox cannot run, because the boundary refuses a call or the account lacks a service such as EKS, stays a test in `pkg/awskit/awsfake`. The head comment of `pkg/awskit/cases_test.go` lists these tests and tells why.
+The job `awskit-sandbox`, with the check `Fakes against the AWS sandbox`, tests the fakes of `pkg/awskit/awsfake` that the envtest suites of the AWS plugins use. The `*_cases_test.go` files of `pkg/awskit` hold shared cases: each case checks one behavior of an AWS API that awskit or a plugin relies on, such as an error code or the size of a page. To add a case, add it to the list of its service in those files, such as `iamCases` or `s3BucketCases`. `make test` runs the cases against the fakes. The job runs the same cases against the sandbox. It has the same triggers, credentials, and run ID rules as the other AWS jobs, but no kind cluster. Its run ID ends in `-awskit`. At the end it runs `hack/aws-sandbox/teardown.sh`, also when the cases failed. When the job fails because a fake answers otherwise than AWS, change the fake, not the case. A case that the sandbox cannot run, because the boundary refuses a call or the account lacks a service such as EKS, stays a test in `pkg/awskit/awsfake`. The head comment of `pkg/awskit/cases_test.go` lists these tests and tells why.
 
 Each AWS object of a run has a name that starts with the run ID and the tag `cpo-ci-run` with the run ID as its value. Each role has the boundary `cpo-sandbox-boundary` and no path. So the values of an AWS plugin set a name prefix and the extra tag, for example `identity.roleNamePrefix: ${RUN_ID}-hub` and `extraTags: {cpo-ci-run: ${RUN_ID}}`. A KMS key gets a deletion window of 7 days, because the boundary refuses every other window.
 
-A red run on `main` files the issue "Conformance failed on main", or adds a comment to it when it is open. Find the cause and fix it. Do not run the workflow again to make it green.
+A red run of the workflow Conformance on `main` files the issue "Conformance failed on main". A red weekly run of the AWS jobs files the issue "AWS conformance failed on main". When the issue is open, the run adds a comment to it. Find the cause and fix it. Do not run the workflow again to make it green.
 
 The Pod Identity mode of the AWS plugins needs EKS, so CI does not test it in the sandbox. Its envtest suites run with a fake of the EKS API.
 
@@ -141,11 +145,12 @@ A red run of the night files the issue "Journeys failed on main", or adds a comm
 
 ## 9. Releases
 
-1. A maintainer publishes a GitHub release with a tag `vX.Y.Z`.
-2. The release publishes the image and the chart of every plugin, all at version `X.Y.Z`.
-3. The release then opens a pull request on `konsole-is/camunda-operator`. That pull request sets the versions in the catalog of official plugins that the fleet manager shows. It stops when a chart of the catalog has no release at the new version.
-4. A prerelease, for example `v0.2.0-rc.1`, publishes the images and the charts, but it does not change the catalog.
-5. Until the catalog of the operator lists the chart `aws` in place of the five AWS charts, the catalog step of a full release stops. Until then, cut a prerelease, or run the workflow Catalog by hand after the catalog lists `aws`.
+1. A maintainer runs the AWS jobs on `main`, with `gh workflow run "AWS conformance"`, and waits until they pass.
+2. A maintainer publishes a GitHub release with a tag `vX.Y.Z`.
+3. The release publishes the image and the chart of every plugin, all at version `X.Y.Z`.
+4. The release then opens a pull request on `konsole-is/camunda-operator`. That pull request sets the versions in the catalog of official plugins that the fleet manager shows. It stops when a chart of the catalog has no release at the new version.
+5. A prerelease, for example `v0.2.0-rc.1`, publishes the images and the charts, but it does not change the catalog.
+6. Until the catalog of the operator lists the chart `aws` in place of the five AWS charts, the catalog step of a full release stops. Until then, cut a prerelease, or run the workflow Catalog by hand after the catalog lists `aws`.
 
 The release opens the catalog pull request with a token of the GitHub App `camunda-operator-catalog`. To set up such an App, for example for a rebuilt repository:
 
