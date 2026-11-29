@@ -113,7 +113,7 @@ A hostname pattern takes two placeholders only: `{name}`, the name of the claim,
 | `optimizeHostnamePattern` | yes | The host of Optimize of a cluster. |
 | `managementHostnamePattern` | yes | The host of a management plane. |
 | `policyTemplates` | no | The policies of each route, as `{apiVersion, kind, spec}`. See [Route policies](#route-policies). |
-| `routeFilters` | no | The filters of each route rule, as `{group, kind, name}` of an object in the namespace of the claim, such as a Traefik `Middleware`. Each item becomes one `ExtensionRef` filter. The admin creates the objects. |
+| `routeFilters` | no | The filters of each route rule, as `{group, kind, name}` of an object in the namespace of the claim, such as a Traefik `Middleware`. Each item becomes one `ExtensionRef` filter. The list has 16 items at most. The admin creates the objects. |
 
 Each host must be a DNS name and not an IP address. Each label is at most 63 characters, and the host is at most 253. A long claim name and a long namespace can give a label that is too long.
 
@@ -181,6 +181,7 @@ The rules of a template:
 - A string of the `spec` that is exactly `{<parameter>}` takes the value of that parameter of the request, of any type. A string with other text, such as `zone-{allowedCIDRs}`, stays as it is. The parameter must have a value, and it cannot be `policyTemplates` or `routeFilters`.
 - The plugin sets `spec.targetRefs` to the route, so the template must not set it. The kind must take a route in `spec.targetRefs` and report `status.ancestors`. `AuthorizationPolicy` of Istio and `GCPBackendPolicy` of GKE do not take a route, so they do not work.
 - The kind must be in `policyKinds`. A CRD that you install after the controller started is used after a restart of the controller.
+- Before you remove a kind from `policyKinds`, remove its templates and wait until its policies are gone. Without the kind, the plugin cannot delete these policies, and they stay on the routes.
 
 A policy counts as accepted when the controller of the GatewayClass reports `Accepted=True` in `status.ancestors`, for the Gateway or for the route, for its current generation. Until then, the request is not `Ready`. When that controller refuses a policy, the routes stay, and `Ready` gives the reason and the message of the controller. When the plugin or the API server refuses a template, the plugin writes no new route and changes no route that is there.
 

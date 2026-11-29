@@ -358,6 +358,37 @@ var _ = Describe("the gateway-access plugin", func() {
 		}, timeout).Should(Succeed())
 	})
 
+	It("refuses more route filters than a route rule can have, and writes no route", func() {
+		ns := newNamespace()
+		ordersCluster(ns)
+		params := gatewayParams()
+		for i := range 17 {
+			params.RouteFilters = append(params.RouteFilters, gatewayv1.LocalObjectReference{
+				Group: "traefik.io",
+				Kind:  "Middleware",
+				Name:  gatewayv1.ObjectName(fmt.Sprintf("filter-%d", i)),
+			})
+		}
+		request := accessRequest(ns, "filters-access", clusterTarget("orders"), params)
+		Expect(k8s.Create(ctx, request)).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			read := readRequest(g, request)
+			for _, conditionType := range []string{pluginsv1alpha1.ConditionOutputsReady, v1.ConditionReady} {
+				c := condition(read, conditionType)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse), conditionType)
+				g.Expect(c.Reason).To(Equal(pluginsv1alpha1.ReasonInvalidParameters), conditionType)
+				g.Expect(c.Message).To(ContainSubstring("routeFilters"), conditionType)
+			}
+		}, timeout).Should(Succeed())
+
+		Consistently(func(g Gomega) {
+			http, grpc := routesOf(g, request)
+			g.Expect(http).To(BeEmpty())
+			g.Expect(grpc).To(BeEmpty())
+		}, 2*time.Second).Should(Succeed())
+	})
+
 	It("deletes every route with the request", func() {
 		ns := newNamespace()
 		request := readyClusterRequest(ns)

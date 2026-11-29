@@ -62,6 +62,7 @@ registrations:
               spec: {type: object, x-kubernetes-preserve-unknown-fields: true}
         routeFilters:
           type: array
+          maxItems: 16
           items:
             type: object
             required: [group, kind, name]
@@ -115,7 +116,8 @@ certificateSecrets: []
 # item is the apiVersion and the kind, and resource, the plural that RBAC
 # names. The chart grants the controller the verbs on these kinds only. A
 # template of another kind is refused. A kind whose CRD the cluster does not
-# serve when the controller starts is used after a restart.
+# serve when the controller starts is used after a restart. Before you remove
+# a kind, remove its templates and wait until its policies are gone.
 policyKinds: []
 #  - apiVersion: gateway.envoyproxy.io/v1alpha1
 #    kind: SecurityPolicy
