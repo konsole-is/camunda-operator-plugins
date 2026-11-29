@@ -73,6 +73,13 @@ type account struct {
 	// settle is how long a read can still show the state before a write.
 	settle time.Duration
 
+	// kmsKey is a single-Region key, and kmsPrimary a multi-Region key with
+	// rotation and a replica in the replica region. Only the KMS cases get
+	// them, and they share the two, because KMS keeps each key of a run for at
+	// least 7 days. A case leaves the state, tags, and rotation of both as
+	// they are.
+	kmsKey, kmsPrimary *kmstypes.KeyMetadata
+
 	iam   awskit.IAM
 	sts   awskit.STS
 	kmsIn func(region string) awskit.KMS
@@ -88,7 +95,7 @@ type awsCase struct {
 	run  func(t *testing.T, a account)
 }
 
-// runCases runs each case as a parallel subtest, each with its own account.
+// runCases runs each case as a parallel subtest with an account of newAccount.
 func runCases(t *testing.T, newAccount func(t *testing.T) account, cases []awsCase) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -157,7 +164,7 @@ func (a account) deleteRole(t *testing.T, name string) {
 }
 
 // key creates a key with the tags of the account in its region, and
-// schedules its deletion at the end of the case.
+// schedules its deletion at the end of the test.
 func (a account) key(t *testing.T, multiRegion bool) *kmstypes.KeyMetadata {
 	t.Helper()
 	var id string
