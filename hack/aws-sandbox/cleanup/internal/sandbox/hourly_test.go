@@ -107,6 +107,16 @@ func TestHourlyPassWaitsForNothing(t *testing.T) {
 	})
 }
 
+func TestHourlyPassTakesAClusterThatIsGoneAsDeleted(t *testing.T) {
+	c := newCloud()
+	c.region(home).clusters = []ekstypes.Cluster{
+		fakeCluster("cpo-ci-1", "cpo-ci-1", old, ekstypes.ClusterStatusActive, vpc),
+	}
+	c.fail["DeleteCluster"] = &ekstypes.ResourceNotFoundException{}
+	_, err := hourlyPass(t, c)
+	assert.NoError(t, err)
+}
+
 func TestHourlyPassDoesNotWaitForTheInterfacesOfADeletedCluster(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newCloud()

@@ -114,8 +114,13 @@ func TestSweepEKSInstances(t *testing.T) {
 	})
 	t.Run("a terminate that fails, also for an instance that EC2 does not find", func(t *testing.T) {
 		c := newCloud()
-		c.region(home).instances = []ec2types.Instance{fakeInstance("i-1", oneRun, old, "running")}
-		c.fail["TerminateInstances"] = apiError("InvalidInstanceID.NotFound")
+		r := c.region(home)
+		r.instances = []ec2types.Instance{fakeInstance("i-1", oneRun, old, "running")}
+		c.onCall = func(call string) {
+			if call == "TerminateInstances i-1" {
+				r.instances = nil
+			}
+		}
 		_, err := sweepEKS(t, c, OlderThan(2, now))
 		assert.ErrorContains(t, err, "1 steps failed: terminate i-1")
 	})
@@ -180,13 +185,13 @@ func TestSweepEKSClusters(t *testing.T) {
 			assert.Equal(t, []string{"DeleteCluster cpo-ci-1-1-1"}, c.removals())
 		})
 	})
-	t.Run("a cluster that never gets active is deleted too", func(t *testing.T) {
+	t.Run("a cluster that never gets active fails the sweep", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := oneCluster(ekstypes.ClusterStatusCreating, young)
 			r := c.region(home)
 			r.onDescribe = apiLatency
 			_, err := sweepEKS(t, c, ofRun(t, oneRun))
-			require.NoError(t, err)
+			require.ErrorContains(t, err, "remove EKS cluster cpo-ci-1-1-1")
 			assert.Equal(t, []string{"DeleteCluster cpo-ci-1-1-1"}, c.removals())
 		})
 	})
@@ -198,6 +203,50 @@ func TestSweepEKSClusters(t *testing.T) {
 			_, err := sweepEKS(t, c, ofRun(t, oneRun))
 			require.ErrorContains(t, err, "wait for the delete of cluster cpo-ci-1-1-1")
 			assert.Len(t, r.clusters, 1)
+		})
+	})
+	t.Run("a cluster whose delete fails is waited for too", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := oneCluster(ekstypes.ClusterStatusDeleting, old)
+			r := c.region(home)
+			r.clusters[0].Status = ekstypes.ClusterStatusUpdating
+			c.fail["DeleteCluster"] = &ekstypes.ResourceInUseException{}
+			start := time.Now()
+			r.onDescribe = func(string) {
+				if time.Since(start) > 2*time.Minute {
+					r.removeCluster(oneRun)
+				}
+			}
+			r.interfaces = []ec2types.NetworkInterface{fakeInterface("eni-1", "available")}
+			_, err := sweepEKS(t, c, ofRun(t, oneRun))
+			require.ErrorContains(t, err, "1 steps failed: remove EKS cluster cpo-ci-1-1-1")
+			assert.Greater(t, time.Since(start), 2*time.Minute)
+			assert.Contains(t, c.calls, "DeleteNetworkInterface eni-1")
+		})
+	})
+	t.Run("a cluster that is gone before its delete fails the sweep, which settles its interfaces", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := oneCluster(ekstypes.ClusterStatusActive, old)
+			r := c.region(home)
+			c.onCall = func(call string) {
+				if call == "DeleteCluster cpo-ci-1-1-1" {
+					r.removeCluster(oneRun)
+				}
+			}
+			start := time.Now()
+			r.interfaces = []ec2types.NetworkInterface{fakeInterface("eni-1", "in-use")}
+			r.onDescribe = func(string) {
+				if time.Since(start) > 40*time.Second {
+					r.interfaces[0].Status = ec2types.NetworkInterfaceStatusAvailable
+				}
+			}
+			r.groups = []ec2types.SecurityGroup{fakeGroup("sg-1", "eks-cluster-sg-cpo-ci-1-1-1-1", "")}
+			_, err := sweepEKS(t, c, ofRun(t, oneRun))
+			require.ErrorContains(t, err, "1 steps failed: remove EKS cluster cpo-ci-1-1-1")
+			assert.Equal(t, 45*time.Second, time.Since(start))
+			assert.Equal(t, []string{
+				"DeleteCluster cpo-ci-1-1-1", "DeleteNetworkInterface eni-1", "DeleteSecurityGroup sg-1",
+			}, c.removals())
 		})
 	})
 	t.Run("a cluster of the run with another name", func(t *testing.T) {
@@ -411,7 +460,6 @@ func TestSweepEKSVolumes(t *testing.T) {
 			c.region(home).volumes = []ec2types.Volume{
 				fakeVolume("vol-1", oneRun, young, "in-use"), fakeVolume("vol-2", oneRun, young, "in-use"),
 			}
-			c.fail["DeleteVolume"] = apiError("VolumeInUse")
 			start := time.Now()
 			_, err := sweepEKS(t, c, ofRun(t, oneRun))
 			require.ErrorContains(t, err, "2 steps failed: remove EBS volume vol-1")

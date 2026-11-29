@@ -19,6 +19,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -73,7 +74,14 @@ type cloud struct {
 	readTime time.Duration
 	// fail maps "<operation>" or "<operation> <what it names>" to an error.
 	fail map[string]error
+	// failLater maps "<operation>" to the error of each page after the first.
+	failLater map[string]error
+	// onCall runs before each call.
+	onCall func(call string)
+	// visited holds each region that gave clients.
+	visited []string
 
+	account   string
 	roles     map[string]*fakeRole
 	policies  map[string]*fakePolicy
 	providers map[string]*iam.GetOpenIDConnectProviderOutput
@@ -133,6 +141,8 @@ type fakeRegion struct {
 func newCloud() *cloud {
 	c := &cloud{
 		fail:      map[string]error{},
+		account:   account,
+		failLater: map[string]error{},
 		roles:     map[string]*fakeRole{},
 		policies:  map[string]*fakePolicy{},
 		providers: map[string]*iam.GetOpenIDConnectProviderOutput{},
@@ -163,6 +173,7 @@ func (c *cloud) region(name string) *fakeRegion {
 
 func (c *cloud) clients() Clients {
 	return Clients{IAM: fakeIAM{c}, S3: fakeS3{c}, STS: fakeSTS{c}, In: func(region string) Regional {
+		c.visited = append(c.visited, region)
 		r := c.region(region)
 		return Regional{
 			Tagging: fakeTagging{c, r}, KMS: fakeKMS{c, r}, EC2: fakeEC2{c, r}, EKS: fakeEKS{c, r},
@@ -172,11 +183,22 @@ func (c *cloud) clients() Clients {
 	}}
 }
 
-func (c *cloud) call(op, what string) error {
+// call records a call and returns its error. token is the token of a page.
+func (c *cloud) call(ctx context.Context, op, what string, token ...*string) error {
+	call := strings.TrimSpace(op + " " + what)
+	if c.onCall != nil {
+		c.onCall(call)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, strings.TrimSpace(op+" "+what))
-	if err, ok := c.fail[op+" "+what]; ok {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.calls = append(c.calls, call)
+	if len(token) > 0 && aws.ToString(token[0]) != "" && c.failLater[op] != nil {
+		return c.failLater[op]
+	}
+	if err, ok := c.fail[call]; ok {
 		return err
 	}
 	return c.fail[op]
@@ -295,6 +317,10 @@ func page[T any](items []T, token *string) ([]T, *string) {
 	return items[start:end], aws.String(strconv.Itoa(end))
 }
 
+func without(list []string, item string) []string {
+	return slices.DeleteFunc(slices.Clone(list), func(i string) bool { return i == item })
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {
@@ -307,20 +333,20 @@ func sortedKeys[V any](m map[string]V) []string {
 type fakeSTS struct{ c *cloud }
 
 func (f fakeSTS) GetCallerIdentity(
-	context.Context, *sts.GetCallerIdentityInput, ...func(*sts.Options),
+	ctx context.Context, _ *sts.GetCallerIdentityInput, _ ...func(*sts.Options),
 ) (*sts.GetCallerIdentityOutput, error) {
-	if err := f.c.call("GetCallerIdentity", ""); err != nil {
+	if err := f.c.call(ctx, "GetCallerIdentity", ""); err != nil {
 		return nil, err
 	}
-	return &sts.GetCallerIdentityOutput{Account: aws.String(account)}, nil
+	return &sts.GetCallerIdentityOutput{Account: aws.String(f.c.account)}, nil
 }
 
 type fakeIAM struct{ c *cloud }
 
 func (f fakeIAM) ListRoles(
-	_ context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options),
 ) (*iam.ListRolesOutput, error) {
-	if err := f.c.call("ListRoles", ""); err != nil {
+	if err := f.c.call(ctx, "ListRoles", "", in.Marker); err != nil {
 		return nil, err
 	}
 	names, next := page(sortedKeys(f.c.roles), in.Marker)
@@ -339,9 +365,9 @@ func (f fakeIAM) ListRoles(
 }
 
 func (f fakeIAM) ListRoleTags(
-	_ context.Context, in *iam.ListRoleTagsInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListRoleTagsInput, _ ...func(*iam.Options),
 ) (*iam.ListRoleTagsOutput, error) {
-	if err := f.c.call("ListRoleTags", *in.RoleName); err != nil {
+	if err := f.c.call(ctx, "ListRoleTags", *in.RoleName, in.Marker); err != nil {
 		return nil, err
 	}
 	tags, next := page(f.c.roles[*in.RoleName].tags, in.Marker)
@@ -349,9 +375,9 @@ func (f fakeIAM) ListRoleTags(
 }
 
 func (f fakeIAM) ListRolePolicies(
-	_ context.Context, in *iam.ListRolePoliciesInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListRolePoliciesInput, _ ...func(*iam.Options),
 ) (*iam.ListRolePoliciesOutput, error) {
-	if err := f.c.call("ListRolePolicies", *in.RoleName); err != nil {
+	if err := f.c.call(ctx, "ListRolePolicies", *in.RoleName, in.Marker); err != nil {
 		return nil, err
 	}
 	names, next := page(f.c.roles[*in.RoleName].inline, in.Marker)
@@ -359,15 +385,23 @@ func (f fakeIAM) ListRolePolicies(
 }
 
 func (f fakeIAM) DeleteRolePolicy(
-	_ context.Context, in *iam.DeleteRolePolicyInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DeleteRolePolicyInput, _ ...func(*iam.Options),
 ) (*iam.DeleteRolePolicyOutput, error) {
-	return &iam.DeleteRolePolicyOutput{}, f.c.call("DeleteRolePolicy", *in.RoleName+" "+*in.PolicyName)
+	if err := f.c.call(ctx, "DeleteRolePolicy", *in.RoleName+" "+*in.PolicyName); err != nil {
+		return nil, err
+	}
+	role := f.c.roles[*in.RoleName]
+	if !slices.Contains(role.inline, *in.PolicyName) {
+		return nil, apiError("NoSuchEntity")
+	}
+	role.inline = without(role.inline, *in.PolicyName)
+	return &iam.DeleteRolePolicyOutput{}, nil
 }
 
 func (f fakeIAM) ListAttachedRolePolicies(
-	_ context.Context, in *iam.ListAttachedRolePoliciesInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListAttachedRolePoliciesInput, _ ...func(*iam.Options),
 ) (*iam.ListAttachedRolePoliciesOutput, error) {
-	if err := f.c.call("ListAttachedRolePolicies", *in.RoleName); err != nil {
+	if err := f.c.call(ctx, "ListAttachedRolePolicies", *in.RoleName, in.Marker); err != nil {
 		return nil, err
 	}
 	arns, next := page(f.c.roles[*in.RoleName].attached, in.Marker)
@@ -379,15 +413,23 @@ func (f fakeIAM) ListAttachedRolePolicies(
 }
 
 func (f fakeIAM) DetachRolePolicy(
-	_ context.Context, in *iam.DetachRolePolicyInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DetachRolePolicyInput, _ ...func(*iam.Options),
 ) (*iam.DetachRolePolicyOutput, error) {
-	return &iam.DetachRolePolicyOutput{}, f.c.call("DetachRolePolicy", *in.RoleName+" "+*in.PolicyArn)
+	if err := f.c.call(ctx, "DetachRolePolicy", *in.RoleName+" "+*in.PolicyArn); err != nil {
+		return nil, err
+	}
+	role := f.c.roles[*in.RoleName]
+	if !slices.Contains(role.attached, *in.PolicyArn) {
+		return nil, apiError("NoSuchEntity")
+	}
+	role.attached = without(role.attached, *in.PolicyArn)
+	return &iam.DetachRolePolicyOutput{}, nil
 }
 
 func (f fakeIAM) ListInstanceProfilesForRole(
-	_ context.Context, in *iam.ListInstanceProfilesForRoleInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListInstanceProfilesForRoleInput, _ ...func(*iam.Options),
 ) (*iam.ListInstanceProfilesForRoleOutput, error) {
-	if err := f.c.call("ListInstanceProfilesForRole", *in.RoleName); err != nil {
+	if err := f.c.call(ctx, "ListInstanceProfilesForRole", *in.RoleName, in.Marker); err != nil {
 		return nil, err
 	}
 	names, next := page(f.c.roles[*in.RoleName].profiles, in.Marker)
@@ -401,25 +443,23 @@ func (f fakeIAM) ListInstanceProfilesForRole(
 }
 
 func (f fakeIAM) RemoveRoleFromInstanceProfile(
-	_ context.Context, in *iam.RemoveRoleFromInstanceProfileInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.RemoveRoleFromInstanceProfileInput, _ ...func(*iam.Options),
 ) (*iam.RemoveRoleFromInstanceProfileOutput, error) {
-	if err := f.c.call("RemoveRoleFromInstanceProfile", *in.RoleName+" "+*in.InstanceProfileName); err != nil {
+	if err := f.c.call(ctx, "RemoveRoleFromInstanceProfile", *in.RoleName+" "+*in.InstanceProfileName); err != nil {
 		return nil, err
 	}
 	role := f.c.roles[*in.RoleName]
-	role.profiles = slices.DeleteFunc(slices.Clone(role.profiles), func(p string) bool {
-		return p == *in.InstanceProfileName
-	})
+	role.profiles = without(role.profiles, *in.InstanceProfileName)
 	return &iam.RemoveRoleFromInstanceProfileOutput{}, nil
 }
 
 func (f fakeIAM) DeleteRole(
-	_ context.Context, in *iam.DeleteRoleInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DeleteRoleInput, _ ...func(*iam.Options),
 ) (*iam.DeleteRoleOutput, error) {
-	if err := f.c.call("DeleteRole", *in.RoleName); err != nil {
+	if err := f.c.call(ctx, "DeleteRole", *in.RoleName); err != nil {
 		return nil, err
 	}
-	if len(f.c.roles[*in.RoleName].profiles) > 0 {
+	if role := f.c.roles[*in.RoleName]; len(role.inline)+len(role.attached)+len(role.profiles) > 0 {
 		return nil, apiError("DeleteConflict")
 	}
 	delete(f.c.roles, *in.RoleName)
@@ -427,9 +467,9 @@ func (f fakeIAM) DeleteRole(
 }
 
 func (f fakeIAM) ListPolicies(
-	_ context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options),
 ) (*iam.ListPoliciesOutput, error) {
-	if err := f.c.call("ListPolicies", string(in.Scope)); err != nil {
+	if err := f.c.call(ctx, "ListPolicies", string(in.Scope), in.Marker); err != nil {
 		return nil, err
 	}
 	names, next := page(sortedKeys(f.c.policies), in.Marker)
@@ -447,9 +487,9 @@ func (f fakeIAM) ListPolicies(
 }
 
 func (f fakeIAM) ListPolicyTags(
-	_ context.Context, in *iam.ListPolicyTagsInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListPolicyTagsInput, _ ...func(*iam.Options),
 ) (*iam.ListPolicyTagsOutput, error) {
-	if err := f.c.call("ListPolicyTags", path.Base(*in.PolicyArn)); err != nil {
+	if err := f.c.call(ctx, "ListPolicyTags", path.Base(*in.PolicyArn), in.Marker); err != nil {
 		return nil, err
 	}
 	tags, next := page(f.c.policies[path.Base(*in.PolicyArn)].tags, in.Marker)
@@ -457,9 +497,9 @@ func (f fakeIAM) ListPolicyTags(
 }
 
 func (f fakeIAM) ListPolicyVersions(
-	_ context.Context, in *iam.ListPolicyVersionsInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.ListPolicyVersionsInput, _ ...func(*iam.Options),
 ) (*iam.ListPolicyVersionsOutput, error) {
-	if err := f.c.call("ListPolicyVersions", path.Base(*in.PolicyArn)); err != nil {
+	if err := f.c.call(ctx, "ListPolicyVersions", path.Base(*in.PolicyArn), in.Marker); err != nil {
 		return nil, err
 	}
 	versions, next := page(f.c.policies[path.Base(*in.PolicyArn)].versions, in.Marker)
@@ -467,23 +507,39 @@ func (f fakeIAM) ListPolicyVersions(
 }
 
 func (f fakeIAM) DeletePolicyVersion(
-	_ context.Context, in *iam.DeletePolicyVersionInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DeletePolicyVersionInput, _ ...func(*iam.Options),
 ) (*iam.DeletePolicyVersionOutput, error) {
-	return &iam.DeletePolicyVersionOutput{}, f.c.call(
-		"DeletePolicyVersion", path.Base(*in.PolicyArn)+" "+*in.VersionId,
-	)
+	if err := f.c.call(ctx, "DeletePolicyVersion", path.Base(*in.PolicyArn)+" "+*in.VersionId); err != nil {
+		return nil, err
+	}
+	policy := f.c.policies[path.Base(*in.PolicyArn)]
+	i := slices.IndexFunc(policy.versions, func(v iamtypes.PolicyVersion) bool { return *v.VersionId == *in.VersionId })
+	if i < 0 {
+		return nil, apiError("NoSuchEntity")
+	}
+	if policy.versions[i].IsDefaultVersion {
+		return nil, apiError("DeleteConflict")
+	}
+	policy.versions = slices.Delete(slices.Clone(policy.versions), i, i+1)
+	return &iam.DeletePolicyVersionOutput{}, nil
 }
 
 func (f fakeIAM) DeletePolicy(
-	_ context.Context, in *iam.DeletePolicyInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DeletePolicyInput, _ ...func(*iam.Options),
 ) (*iam.DeletePolicyOutput, error) {
-	return &iam.DeletePolicyOutput{}, f.c.call("DeletePolicy", path.Base(*in.PolicyArn))
+	if err := f.c.call(ctx, "DeletePolicy", path.Base(*in.PolicyArn)); err != nil {
+		return nil, err
+	}
+	if len(f.c.policies[path.Base(*in.PolicyArn)].versions) > 1 {
+		return nil, apiError("DeleteConflict")
+	}
+	return &iam.DeletePolicyOutput{}, nil
 }
 
 func (f fakeIAM) ListOpenIDConnectProviders(
-	context.Context, *iam.ListOpenIDConnectProvidersInput, ...func(*iam.Options),
+	ctx context.Context, _ *iam.ListOpenIDConnectProvidersInput, _ ...func(*iam.Options),
 ) (*iam.ListOpenIDConnectProvidersOutput, error) {
-	if err := f.c.call("ListOpenIDConnectProviders", ""); err != nil {
+	if err := f.c.call(ctx, "ListOpenIDConnectProviders", ""); err != nil {
 		return nil, err
 	}
 	out := &iam.ListOpenIDConnectProvidersOutput{}
@@ -496,18 +552,18 @@ func (f fakeIAM) ListOpenIDConnectProviders(
 }
 
 func (f fakeIAM) GetOpenIDConnectProvider(
-	_ context.Context, in *iam.GetOpenIDConnectProviderInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.GetOpenIDConnectProviderInput, _ ...func(*iam.Options),
 ) (*iam.GetOpenIDConnectProviderOutput, error) {
-	if err := f.c.call("GetOpenIDConnectProvider", path.Base(*in.OpenIDConnectProviderArn)); err != nil {
+	if err := f.c.call(ctx, "GetOpenIDConnectProvider", path.Base(*in.OpenIDConnectProviderArn)); err != nil {
 		return nil, err
 	}
 	return f.c.providers[*in.OpenIDConnectProviderArn], nil
 }
 
 func (f fakeIAM) DeleteOpenIDConnectProvider(
-	_ context.Context, in *iam.DeleteOpenIDConnectProviderInput, _ ...func(*iam.Options),
+	ctx context.Context, in *iam.DeleteOpenIDConnectProviderInput, _ ...func(*iam.Options),
 ) (*iam.DeleteOpenIDConnectProviderOutput, error) {
-	return &iam.DeleteOpenIDConnectProviderOutput{}, f.c.call(
+	return &iam.DeleteOpenIDConnectProviderOutput{}, f.c.call(ctx,
 		"DeleteOpenIDConnectProvider", path.Base(*in.OpenIDConnectProviderArn),
 	)
 }
@@ -523,9 +579,9 @@ func providerARN(run string) string {
 type fakeS3 struct{ c *cloud }
 
 func (f fakeS3) ListBuckets(
-	_ context.Context, in *s3.ListBucketsInput, _ ...func(*s3.Options),
+	ctx context.Context, in *s3.ListBucketsInput, _ ...func(*s3.Options),
 ) (*s3.ListBucketsOutput, error) {
-	if err := f.c.call("ListBuckets", ""); err != nil {
+	if err := f.c.call(ctx, "ListBuckets", "", in.ContinuationToken); err != nil {
 		return nil, err
 	}
 	names, next := page(sortedKeys(f.c.buckets), in.ContinuationToken)
@@ -539,9 +595,9 @@ func (f fakeS3) ListBuckets(
 }
 
 func (f fakeS3) GetBucketTagging(
-	_ context.Context, in *s3.GetBucketTaggingInput, _ ...func(*s3.Options),
+	ctx context.Context, in *s3.GetBucketTaggingInput, _ ...func(*s3.Options),
 ) (*s3.GetBucketTaggingOutput, error) {
-	if err := f.c.call("GetBucketTagging", *in.Bucket); err != nil {
+	if err := f.c.call(ctx, "GetBucketTagging", *in.Bucket); err != nil {
 		return nil, err
 	}
 	tags := f.c.buckets[*in.Bucket].tags
@@ -552,9 +608,9 @@ func (f fakeS3) GetBucketTagging(
 }
 
 func (f fakeS3) ListObjectVersions(
-	_ context.Context, in *s3.ListObjectVersionsInput, _ ...func(*s3.Options),
+	ctx context.Context, in *s3.ListObjectVersionsInput, _ ...func(*s3.Options),
 ) (*s3.ListObjectVersionsOutput, error) {
-	if err := f.c.call("ListObjectVersions", *in.Bucket); err != nil {
+	if err := f.c.call(ctx, "ListObjectVersions", *in.Bucket, in.KeyMarker); err != nil {
 		return nil, err
 	}
 	out := &s3.ListObjectVersionsOutput{}
@@ -562,6 +618,11 @@ func (f fakeS3) ListObjectVersions(
 	versions, next := page(sortedKeys(objects), in.KeyMarker)
 	for _, version := range versions {
 		key := aws.String(objects[version])
+		if in.EncodingType == s3types.EncodingTypeUrl {
+			key = aws.String(url.QueryEscape(objects[version]))
+		} else if strings.ContainsAny(objects[version], "\x01\r") {
+			return nil, apiError("the XML of the answer cannot hold the key")
+		}
 		if strings.HasPrefix(version, "m") {
 			out.DeleteMarkers = append(out.DeleteMarkers, s3types.DeleteMarkerEntry{
 				Key: key, VersionId: aws.String(version),
@@ -575,9 +636,9 @@ func (f fakeS3) ListObjectVersions(
 }
 
 func (f fakeS3) DeleteObjects(
-	_ context.Context, in *s3.DeleteObjectsInput, _ ...func(*s3.Options),
+	ctx context.Context, in *s3.DeleteObjectsInput, _ ...func(*s3.Options),
 ) (*s3.DeleteObjectsOutput, error) {
-	if err := f.c.call("DeleteObjects", *in.Bucket); err != nil {
+	if err := f.c.call(ctx, "DeleteObjects", *in.Bucket); err != nil {
 		return nil, err
 	}
 	bucket := f.c.buckets[*in.Bucket]
@@ -589,7 +650,10 @@ func (f fakeS3) DeleteObjects(
 			})
 			continue
 		}
-		delete(bucket.objects, *object.VersionId)
+		// S3 deletes no version for another key.
+		if bucket.objects[*object.VersionId] == *object.Key {
+			delete(bucket.objects, *object.VersionId)
+		}
 	}
 	if f.c.onDelete != nil {
 		f.c.onDelete(*in.Bucket)
@@ -598,9 +662,9 @@ func (f fakeS3) DeleteObjects(
 }
 
 func (f fakeS3) DeleteBucket(
-	_ context.Context, in *s3.DeleteBucketInput, _ ...func(*s3.Options),
+	ctx context.Context, in *s3.DeleteBucketInput, _ ...func(*s3.Options),
 ) (*s3.DeleteBucketOutput, error) {
-	if err := f.c.call("DeleteBucket", *in.Bucket); err != nil {
+	if err := f.c.call(ctx, "DeleteBucket", *in.Bucket); err != nil {
 		return nil, err
 	}
 	if len(f.c.buckets[*in.Bucket].objects) > 0 {
@@ -616,11 +680,16 @@ type fakeTagging struct {
 }
 
 func (f fakeTagging) GetResources(
-	_ context.Context,
+	ctx context.Context,
 	in *resourcegroupstaggingapi.GetResourcesInput,
 	_ ...func(*resourcegroupstaggingapi.Options),
 ) (*resourcegroupstaggingapi.GetResourcesOutput, error) {
-	if err := f.c.call("GetResources", f.r.name+" "+strings.Join(in.ResourceTypeFilters, ",")); err != nil {
+	if err := f.c.call(
+		ctx,
+		"GetResources",
+		f.r.name+" "+strings.Join(in.ResourceTypeFilters, ","),
+		in.PaginationToken,
+	); err != nil {
 		return nil, err
 	}
 	mappings, next := page(f.r.tagged, in.PaginationToken)
@@ -637,10 +706,10 @@ type fakeKMS struct {
 }
 
 func (f fakeKMS) DescribeKey(
-	_ context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options),
+	ctx context.Context, in *kms.DescribeKeyInput, _ ...func(*kms.Options),
 ) (*kms.DescribeKeyOutput, error) {
 	time.Sleep(f.c.readTime)
-	if err := f.c.call("DescribeKey", f.r.name+" "+*in.KeyId); err != nil {
+	if err := f.c.call(ctx, "DescribeKey", f.r.name+" "+*in.KeyId); err != nil {
 		return nil, err
 	}
 	if f.r.keys[*in.KeyId] == nil {
@@ -650,9 +719,14 @@ func (f fakeKMS) DescribeKey(
 }
 
 func (f fakeKMS) ListAliases(
-	_ context.Context, in *kms.ListAliasesInput, _ ...func(*kms.Options),
+	ctx context.Context, in *kms.ListAliasesInput, _ ...func(*kms.Options),
 ) (*kms.ListAliasesOutput, error) {
-	if err := f.c.call("ListAliases", strings.TrimSpace(f.r.name+" "+aws.ToString(in.KeyId))); err != nil {
+	if err := f.c.call(
+		ctx,
+		"ListAliases",
+		strings.TrimSpace(f.r.name+" "+aws.ToString(in.KeyId)),
+		in.Marker,
+	); err != nil {
 		return nil, err
 	}
 	var names []string
@@ -670,16 +744,16 @@ func (f fakeKMS) ListAliases(
 }
 
 func (f fakeKMS) DeleteAlias(
-	_ context.Context, in *kms.DeleteAliasInput, _ ...func(*kms.Options),
+	ctx context.Context, in *kms.DeleteAliasInput, _ ...func(*kms.Options),
 ) (*kms.DeleteAliasOutput, error) {
-	return &kms.DeleteAliasOutput{}, f.c.call("DeleteAlias", f.r.name+" "+*in.AliasName)
+	return &kms.DeleteAliasOutput{}, f.c.call(ctx, "DeleteAlias", f.r.name+" "+*in.AliasName)
 }
 
 func (f fakeKMS) ScheduleKeyDeletion(
-	_ context.Context, in *kms.ScheduleKeyDeletionInput, _ ...func(*kms.Options),
+	ctx context.Context, in *kms.ScheduleKeyDeletionInput, _ ...func(*kms.Options),
 ) (*kms.ScheduleKeyDeletionOutput, error) {
 	what := fmt.Sprintf("%s %s %d", f.r.name, *in.KeyId, aws.ToInt32(in.PendingWindowInDays))
-	return &kms.ScheduleKeyDeletionOutput{}, f.c.call("ScheduleKeyDeletion", what)
+	return &kms.ScheduleKeyDeletionOutput{}, f.c.call(ctx, "ScheduleKeyDeletion", what)
 }
 
 type fakeEC2 struct {
@@ -687,7 +761,7 @@ type fakeEC2 struct {
 	r *fakeRegion
 }
 
-func (f fakeEC2) call(op, what string, filters []ec2types.Filter) error {
+func (f fakeEC2) call(ctx context.Context, op, what string, filters []ec2types.Filter, token ...*string) error {
 	if f.r.onDescribe != nil {
 		f.r.onDescribe(op)
 	}
@@ -695,7 +769,8 @@ func (f fakeEC2) call(op, what string, filters []ec2types.Filter) error {
 	for _, filter := range filters {
 		parts = append(parts, *filter.Name+"="+strings.Join(filter.Values, ","))
 	}
-	return f.c.call(op, strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " "))
+	what = strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " ")
+	return f.c.call(ctx, op, what, token...)
 }
 
 // filterMatches reports whether the value of a resource matches each filter
@@ -716,9 +791,15 @@ func filterMatches(filters []ec2types.Filter, name, value string) bool {
 }
 
 func (f fakeEC2) DescribeInstances(
-	_ context.Context, in *ec2.DescribeInstancesInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DescribeInstancesInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeInstancesOutput, error) {
-	if err := f.call("DescribeInstances", strings.Join(in.InstanceIds, ","), in.Filters); err != nil {
+	if err := f.call(
+		ctx,
+		"DescribeInstances",
+		strings.Join(in.InstanceIds, ","),
+		in.Filters,
+		in.NextToken,
+	); err != nil {
 		return nil, err
 	}
 	var found []ec2types.Reservation
@@ -734,10 +815,15 @@ func (f fakeEC2) DescribeInstances(
 }
 
 func (f fakeEC2) TerminateInstances(
-	_ context.Context, in *ec2.TerminateInstancesInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.TerminateInstancesInput, _ ...func(*ec2.Options),
 ) (*ec2.TerminateInstancesOutput, error) {
-	if err := f.c.call("TerminateInstances", strings.Join(in.InstanceIds, ",")); err != nil {
+	if err := f.c.call(ctx, "TerminateInstances", strings.Join(in.InstanceIds, ",")); err != nil {
 		return nil, err
+	}
+	for _, id := range in.InstanceIds {
+		if !slices.ContainsFunc(f.r.instances, func(i ec2types.Instance) bool { return *i.InstanceId == id }) {
+			return nil, apiError("InvalidInstanceID.NotFound")
+		}
 	}
 	for i := range f.r.instances {
 		if slices.Contains(in.InstanceIds, *f.r.instances[i].InstanceId) {
@@ -748,9 +834,9 @@ func (f fakeEC2) TerminateInstances(
 }
 
 func (f fakeEC2) DescribeVolumes(
-	_ context.Context, in *ec2.DescribeVolumesInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DescribeVolumesInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeVolumesOutput, error) {
-	if err := f.call("DescribeVolumes", strings.Join(in.VolumeIds, ","), in.Filters); err != nil {
+	if err := f.call(ctx, "DescribeVolumes", strings.Join(in.VolumeIds, ","), in.Filters, in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []ec2types.Volume
@@ -767,15 +853,30 @@ func (f fakeEC2) DescribeVolumes(
 }
 
 func (f fakeEC2) DeleteVolume(
-	_ context.Context, in *ec2.DeleteVolumeInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DeleteVolumeInput, _ ...func(*ec2.Options),
 ) (*ec2.DeleteVolumeOutput, error) {
-	return &ec2.DeleteVolumeOutput{}, f.c.call("DeleteVolume", *in.VolumeId)
+	if err := f.c.call(ctx, "DeleteVolume", *in.VolumeId); err != nil {
+		return nil, err
+	}
+	for _, volume := range f.r.volumes {
+		if *volume.VolumeId != *in.VolumeId {
+			continue
+		}
+		switch volume.State {
+		case ec2types.VolumeStateInUse:
+			return nil, apiError("VolumeInUse")
+		case ec2types.VolumeStateCreating:
+			return nil, apiError("IncorrectState")
+		}
+		return &ec2.DeleteVolumeOutput{}, nil
+	}
+	return nil, apiError("InvalidVolume.NotFound")
 }
 
 func (f fakeEC2) DescribeNetworkInterfaces(
-	_ context.Context, in *ec2.DescribeNetworkInterfacesInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DescribeNetworkInterfacesInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeNetworkInterfacesOutput, error) {
-	if err := f.call("DescribeNetworkInterfaces", "", in.Filters); err != nil {
+	if err := f.call(ctx, "DescribeNetworkInterfaces", "", in.Filters, in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []ec2types.NetworkInterface
@@ -789,15 +890,15 @@ func (f fakeEC2) DescribeNetworkInterfaces(
 }
 
 func (f fakeEC2) DeleteNetworkInterface(
-	_ context.Context, in *ec2.DeleteNetworkInterfaceInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DeleteNetworkInterfaceInput, _ ...func(*ec2.Options),
 ) (*ec2.DeleteNetworkInterfaceOutput, error) {
-	return &ec2.DeleteNetworkInterfaceOutput{}, f.c.call("DeleteNetworkInterface", *in.NetworkInterfaceId)
+	return &ec2.DeleteNetworkInterfaceOutput{}, f.c.call(ctx, "DeleteNetworkInterface", *in.NetworkInterfaceId)
 }
 
 func (f fakeEC2) DescribeSecurityGroups(
-	_ context.Context, in *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DescribeSecurityGroupsInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeSecurityGroupsOutput, error) {
-	if err := f.call("DescribeSecurityGroups", "", in.Filters); err != nil {
+	if err := f.call(ctx, "DescribeSecurityGroups", "", in.Filters, in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []ec2types.SecurityGroup
@@ -812,15 +913,15 @@ func (f fakeEC2) DescribeSecurityGroups(
 }
 
 func (f fakeEC2) DeleteSecurityGroup(
-	_ context.Context, in *ec2.DeleteSecurityGroupInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DeleteSecurityGroupInput, _ ...func(*ec2.Options),
 ) (*ec2.DeleteSecurityGroupOutput, error) {
-	return &ec2.DeleteSecurityGroupOutput{}, f.c.call("DeleteSecurityGroup", *in.GroupId)
+	return &ec2.DeleteSecurityGroupOutput{}, f.c.call(ctx, "DeleteSecurityGroup", *in.GroupId)
 }
 
 func (f fakeEC2) DescribeNatGateways(
-	_ context.Context, in *ec2.DescribeNatGatewaysInput, _ ...func(*ec2.Options),
+	ctx context.Context, in *ec2.DescribeNatGatewaysInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeNatGatewaysOutput, error) {
-	if err := f.call("DescribeNatGateways", "", in.Filter); err != nil {
+	if err := f.call(ctx, "DescribeNatGateways", "", in.Filter, in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []ec2types.NatGateway
@@ -834,18 +935,18 @@ func (f fakeEC2) DescribeNatGateways(
 }
 
 func (f fakeEC2) DescribeAddresses(
-	context.Context, *ec2.DescribeAddressesInput, ...func(*ec2.Options),
+	ctx context.Context, _ *ec2.DescribeAddressesInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeAddressesOutput, error) {
-	if err := f.call("DescribeAddresses", "", nil); err != nil {
+	if err := f.call(ctx, "DescribeAddresses", "", nil); err != nil {
 		return nil, err
 	}
 	return &ec2.DescribeAddressesOutput{Addresses: f.r.addresses}, nil
 }
 
 func (f fakeEC2) DescribeRegions(
-	context.Context, *ec2.DescribeRegionsInput, ...func(*ec2.Options),
+	ctx context.Context, _ *ec2.DescribeRegionsInput, _ ...func(*ec2.Options),
 ) (*ec2.DescribeRegionsOutput, error) {
-	if err := f.call("DescribeRegions", "", nil); err != nil {
+	if err := f.call(ctx, "DescribeRegions", "", nil); err != nil {
 		return nil, err
 	}
 	out := &ec2.DescribeRegionsOutput{}
@@ -861,9 +962,9 @@ type fakeEKS struct {
 }
 
 func (f fakeEKS) ListClusters(
-	_ context.Context, in *eks.ListClustersInput, _ ...func(*eks.Options),
+	ctx context.Context, in *eks.ListClustersInput, _ ...func(*eks.Options),
 ) (*eks.ListClustersOutput, error) {
-	if err := f.c.call("ListClusters", f.r.name); err != nil {
+	if err := f.c.call(ctx, "ListClusters", f.r.name, in.NextToken); err != nil {
 		return nil, err
 	}
 	clusters, next := page(f.r.clusters, in.NextToken)
@@ -875,12 +976,12 @@ func (f fakeEKS) ListClusters(
 }
 
 func (f fakeEKS) DescribeCluster(
-	_ context.Context, in *eks.DescribeClusterInput, _ ...func(*eks.Options),
+	ctx context.Context, in *eks.DescribeClusterInput, _ ...func(*eks.Options),
 ) (*eks.DescribeClusterOutput, error) {
 	if f.r.onDescribe != nil {
 		f.r.onDescribe("DescribeCluster")
 	}
-	if err := f.c.call("DescribeCluster", *in.Name); err != nil {
+	if err := f.c.call(ctx, "DescribeCluster", *in.Name); err != nil {
 		return nil, err
 	}
 	for _, cluster := range f.r.clusters {
@@ -892,10 +993,18 @@ func (f fakeEKS) DescribeCluster(
 }
 
 func (f fakeEKS) DeleteCluster(
-	_ context.Context, in *eks.DeleteClusterInput, _ ...func(*eks.Options),
+	ctx context.Context, in *eks.DeleteClusterInput, _ ...func(*eks.Options),
 ) (*eks.DeleteClusterOutput, error) {
-	if err := f.c.call("DeleteCluster", *in.Name); err != nil {
+	if err := f.c.call(ctx, "DeleteCluster", *in.Name); err != nil {
 		return nil, err
+	}
+	for _, cluster := range f.r.clusters {
+		if *cluster.Name == *in.Name && cluster.Status == ekstypes.ClusterStatusCreating {
+			return nil, &ekstypes.ResourceInUseException{}
+		}
+	}
+	if !slices.ContainsFunc(f.r.clusters, func(c ekstypes.Cluster) bool { return *c.Name == *in.Name }) {
+		return nil, &ekstypes.ResourceNotFoundException{}
 	}
 	f.r.removeCluster(*in.Name)
 	return &eks.DeleteClusterOutput{}, nil
@@ -911,9 +1020,9 @@ type fakeECR struct {
 }
 
 func (f fakeECR) DescribeImages(
-	_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options),
+	ctx context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options),
 ) (*ecr.DescribeImagesOutput, error) {
-	if err := f.c.call("DescribeImages", *in.RepositoryName); err != nil {
+	if err := f.c.call(ctx, "DescribeImages", *in.RepositoryName, in.NextToken); err != nil {
 		return nil, err
 	}
 	images, ok := f.r.images[*in.RepositoryName]
@@ -925,14 +1034,17 @@ func (f fakeECR) DescribeImages(
 }
 
 func (f fakeECR) BatchDeleteImage(
-	_ context.Context, in *ecr.BatchDeleteImageInput, _ ...func(*ecr.Options),
+	ctx context.Context, in *ecr.BatchDeleteImageInput, _ ...func(*ecr.Options),
 ) (*ecr.BatchDeleteImageOutput, error) {
 	tags := make([]string, 0, len(in.ImageIds))
 	for _, id := range in.ImageIds {
 		tags = append(tags, *id.ImageTag)
 	}
-	if err := f.c.call("BatchDeleteImage", *in.RepositoryName+" "+strings.Join(tags, ",")); err != nil {
+	if err := f.c.call(ctx, "BatchDeleteImage", *in.RepositoryName+" "+strings.Join(tags, ",")); err != nil {
 		return nil, err
+	}
+	if len(tags) > 100 {
+		return nil, apiError("InvalidParameterException")
 	}
 	return &ecr.BatchDeleteImageOutput{Failures: f.r.imageFailures}, nil
 }
@@ -943,9 +1055,9 @@ type fakeLogs struct {
 }
 
 func (f fakeLogs) DescribeLogGroups(
-	_ context.Context, in *cloudwatchlogs.DescribeLogGroupsInput, _ ...func(*cloudwatchlogs.Options),
+	ctx context.Context, in *cloudwatchlogs.DescribeLogGroupsInput, _ ...func(*cloudwatchlogs.Options),
 ) (*cloudwatchlogs.DescribeLogGroupsOutput, error) {
-	if err := f.c.call("DescribeLogGroups", aws.ToString(in.LogGroupNamePrefix)); err != nil {
+	if err := f.c.call(ctx, "DescribeLogGroups", aws.ToString(in.LogGroupNamePrefix), in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []logstypes.LogGroup
@@ -959,9 +1071,9 @@ func (f fakeLogs) DescribeLogGroups(
 }
 
 func (f fakeLogs) DeleteLogGroup(
-	_ context.Context, in *cloudwatchlogs.DeleteLogGroupInput, _ ...func(*cloudwatchlogs.Options),
+	ctx context.Context, in *cloudwatchlogs.DeleteLogGroupInput, _ ...func(*cloudwatchlogs.Options),
 ) (*cloudwatchlogs.DeleteLogGroupOutput, error) {
-	return &cloudwatchlogs.DeleteLogGroupOutput{}, f.c.call("DeleteLogGroup", *in.LogGroupName)
+	return &cloudwatchlogs.DeleteLogGroupOutput{}, f.c.call(ctx, "DeleteLogGroup", *in.LogGroupName)
 }
 
 type fakeScheduler struct {
@@ -970,9 +1082,9 @@ type fakeScheduler struct {
 }
 
 func (f fakeScheduler) ListSchedules(
-	_ context.Context, in *scheduler.ListSchedulesInput, _ ...func(*scheduler.Options),
+	ctx context.Context, in *scheduler.ListSchedulesInput, _ ...func(*scheduler.Options),
 ) (*scheduler.ListSchedulesOutput, error) {
-	if err := f.c.call("ListSchedules", *in.GroupName+" "+aws.ToString(in.NamePrefix)); err != nil {
+	if err := f.c.call(ctx, "ListSchedules", *in.GroupName+" "+aws.ToString(in.NamePrefix), in.NextToken); err != nil {
 		return nil, err
 	}
 	var found []schedulertypes.ScheduleSummary
@@ -986,9 +1098,9 @@ func (f fakeScheduler) ListSchedules(
 }
 
 func (f fakeScheduler) DeleteSchedule(
-	_ context.Context, in *scheduler.DeleteScheduleInput, _ ...func(*scheduler.Options),
+	ctx context.Context, in *scheduler.DeleteScheduleInput, _ ...func(*scheduler.Options),
 ) (*scheduler.DeleteScheduleOutput, error) {
-	return &scheduler.DeleteScheduleOutput{}, f.c.call("DeleteSchedule", *in.GroupName+" "+*in.Name)
+	return &scheduler.DeleteScheduleOutput{}, f.c.call(ctx, "DeleteSchedule", *in.GroupName+" "+*in.Name)
 }
 
 type fakeELB struct {
@@ -997,11 +1109,11 @@ type fakeELB struct {
 }
 
 func (f fakeELB) DescribeLoadBalancers(
-	_ context.Context,
+	ctx context.Context,
 	in *elasticloadbalancing.DescribeLoadBalancersInput,
 	_ ...func(*elasticloadbalancing.Options),
 ) (*elasticloadbalancing.DescribeLoadBalancersOutput, error) {
-	if err := f.c.call("DescribeLoadBalancers", "classic"); err != nil {
+	if err := f.c.call(ctx, "DescribeLoadBalancers", "classic", in.Marker); err != nil {
 		return nil, err
 	}
 	balancers, next := page(f.r.elbs, in.Marker)
@@ -1016,11 +1128,11 @@ type fakeELBV2 struct {
 }
 
 func (f fakeELBV2) DescribeLoadBalancers(
-	_ context.Context,
+	ctx context.Context,
 	in *elasticloadbalancingv2.DescribeLoadBalancersInput,
 	_ ...func(*elasticloadbalancingv2.Options),
 ) (*elasticloadbalancingv2.DescribeLoadBalancersOutput, error) {
-	if err := f.c.call("DescribeLoadBalancers", "v2"); err != nil {
+	if err := f.c.call(ctx, "DescribeLoadBalancers", "v2", in.Marker); err != nil {
 		return nil, err
 	}
 	balancers, next := page(f.r.elbv2s, in.Marker)

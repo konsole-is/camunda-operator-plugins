@@ -34,6 +34,8 @@ import (
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	schedulertypes "github.com/aws/aws-sdk-go-v2/service/scheduler/types"
+
+	"github.com/konsole-is/camunda-operator-plugins/pkg/awskit"
 )
 
 const (
@@ -131,8 +133,8 @@ func listInstances(ctx context.Context, client EC2, filters ...ec2types.Filter) 
 	)
 }
 
-// clusters removes the clusters of sel and returns the names of those that EKS
-// deletes.
+// clusters removes the clusters of sel and returns their names. A pass that
+// waits also waits for a cluster whose delete failed.
 func (p *Pass) clusters(ctx context.Context, client EKS, sel Selection) []string {
 	names, err := listClusters(ctx, client)
 	if !p.listed("EKS clusters", "EKS clusters", len(names), err) {
@@ -163,12 +165,15 @@ func (p *Pass) clusters(ctx context.Context, client EKS, sel Selection) []string
 				o.MaxDelay = o.MinDelay
 			}).Wait(ctx, &eks.DescribeClusterInput{Name: aws.String(name)}, clusterWait)
 		}
-		if p.remove("EKS cluster", name, sel.age(run, created), func() error {
+		p.remove("EKS cluster", name, sel.age(run, created), func() error {
 			_, err := client.DeleteCluster(ctx, &eks.DeleteClusterInput{Name: aws.String(name)})
+			// A pass that waits reports that something else deleted the cluster.
+			if p.Wait && gone(err) {
+				return fmt.Errorf("the cluster is gone since the listing: %s", awskit.ErrorCode(err))
+			}
 			return err
-		}) {
-			deleted = append(deleted, name)
-		}
+		})
+		deleted = append(deleted, name)
 	}
 
 	if p.Wait {

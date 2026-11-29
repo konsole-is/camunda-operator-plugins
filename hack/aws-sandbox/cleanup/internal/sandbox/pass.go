@@ -85,12 +85,11 @@ func (p *Pass) listed(part, kind string, count int, err error) bool {
 	return true
 }
 
-// remove logs and runs one removal, and reports whether the resource is on its
-// way out.
-func (p *Pass) remove(kind, name, reason string, call func() error) bool {
+// remove logs and runs one removal.
+func (p *Pass) remove(kind, name, reason string, call func() error) {
 	p.Log("remove " + kind + " " + name + ": " + reason)
 	p.removed++
-	return p.step("remove "+kind+" "+name, call())
+	p.step("remove "+kind+" "+name, call())
 }
 
 // step records the failure of one call, and reports whether it succeeded. A

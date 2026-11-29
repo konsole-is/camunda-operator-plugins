@@ -18,10 +18,13 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
@@ -61,7 +64,10 @@ func accountID(ctx context.Context, client STS) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return aws.ToString(identity.Account), nil
+	if aws.ToString(identity.Account) == "" {
+		return "", errors.New("AWS named no account")
+	}
+	return *identity.Account, nil
 }
 
 func (p *Pass) roles(ctx context.Context, sel Selection, account string) {
@@ -149,14 +155,16 @@ func (p *Pass) deleteRole(ctx context.Context, name string) error {
 		}
 	}
 
-	_, err = client.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: role})
-	if awskit.ErrorCode(err) != "DeleteConflict" {
-		return err
+	_, conflict := client.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: role})
+	if awskit.ErrorCode(conflict) != "DeleteConflict" {
+		return conflict
 	}
 	// Only the role of the sweeps may list the instance profiles of a role, so
-	// the profiles are read only when they block the delete.
-	if err := p.removeFromProfiles(ctx, role); err != nil {
+	// the profiles are read only when they can block the delete.
+	if err := p.removeFromProfiles(ctx, role); gone(err) {
 		return err
+	} else if err != nil {
+		return errors.Join(conflict, err)
 	}
 	_, err = client.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: role})
 	return err
@@ -240,7 +248,7 @@ func (p *Pass) deletePolicy(ctx context.Context, arn string) error {
 			ctx,
 			&iam.DeletePolicyVersionInput{PolicyArn: aws.String(arn), VersionId: version.VersionId},
 		)
-		if err != nil {
+		if ignoreGone(err) != nil {
 			return err
 		}
 	}
@@ -281,7 +289,7 @@ func listProviders(ctx context.Context, client IAM) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return names(out.OpenIDConnectProviderList, func(e iamtypes.OpenIDConnectProviderListEntry) *string {
+	return namesOf(out.OpenIDConnectProviderList, func(e iamtypes.OpenIDConnectProviderListEntry) *string {
 		return e.Arn
 	}), nil
 }
@@ -344,17 +352,23 @@ func (p *Pass) deleteBucket(ctx context.Context, name string) error {
 	for deadline := time.Now().Add(bucketTime); p.Wait || time.Now().Before(deadline); {
 		page, err := client.ListObjectVersions(
 			ctx,
-			&s3.ListObjectVersionsInput{Bucket: bucket, MaxKeys: aws.Int32(500)},
+			// Without the encoding, a key that XML cannot hold fails the listing.
+			&s3.ListObjectVersionsInput{
+				Bucket: bucket, MaxKeys: aws.Int32(500), EncodingType: s3types.EncodingTypeUrl,
+			},
 		)
 		if err != nil {
 			return err
 		}
-		var objects []s3types.ObjectIdentifier
+		objects := make([]s3types.ObjectIdentifier, 0, len(page.Versions)+len(page.DeleteMarkers))
 		for _, version := range page.Versions {
 			objects = append(objects, s3types.ObjectIdentifier{Key: version.Key, VersionId: version.VersionId})
 		}
 		for _, marker := range page.DeleteMarkers {
 			objects = append(objects, s3types.ObjectIdentifier{Key: marker.Key, VersionId: marker.VersionId})
+		}
+		if err := decodeKeys(objects); err != nil {
+			return err
 		}
 		if len(objects) == 0 {
 			_, err := client.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: bucket})
@@ -380,5 +394,24 @@ func (p *Pass) deleteBucket(ctx context.Context, name string) error {
 		}
 	}
 	p.Log("later pass: bucket " + name + " still has objects")
+	return nil
+}
+
+// decodeKeys replaces the URL-encoded keys of objects by their keys. The SDK
+// sends another key in place of one that XML cannot hold, so such a key is an
+// error.
+func decodeKeys(objects []s3types.ObjectIdentifier) error {
+	for i := range objects {
+		key, err := url.QueryUnescape(aws.ToString(objects[i].Key))
+		if err != nil {
+			return fmt.Errorf("decoding the key %q: %w", aws.ToString(objects[i].Key), err)
+		}
+		if !utf8.ValidString(key) || strings.ContainsFunc(key, func(r rune) bool {
+			return r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF
+		}) {
+			return fmt.Errorf("the key %q cannot be in a delete request", key)
+		}
+		objects[i].Key = aws.String(key)
+	}
 	return nil
 }

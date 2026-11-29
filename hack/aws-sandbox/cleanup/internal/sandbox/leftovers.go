@@ -89,7 +89,7 @@ func (r *report) account(ctx context.Context, clients Clients, account string) {
 	ofRun := func(name string) bool { return strings.HasPrefix(name, r.run+"-") }
 
 	roles, err := listRoles(ctx, clients.IAM)
-	r.left("role", filter(names(roles, func(r iamtypes.Role) *string { return r.RoleName }), ofRun), err)
+	r.left("role", filter(namesOf(roles, func(r iamtypes.Role) *string { return r.RoleName }), ofRun), err)
 
 	var foreign []string
 	for _, role := range roles {
@@ -105,7 +105,7 @@ func (r *report) account(ctx context.Context, clients Clients, account string) {
 	r.left("role with a trust of no run", foreign, nil)
 
 	policies, err := listPolicies(ctx, clients.IAM)
-	r.left("policy", filter(names(policies, func(p iamtypes.Policy) *string { return p.PolicyName }), ofRun), err)
+	r.left("policy", filter(namesOf(policies, func(p iamtypes.Policy) *string { return p.PolicyName }), ofRun), err)
 
 	providers, err := listProviders(ctx, clients.IAM)
 	r.left("OIDC provider", filter(providers, func(arn string) bool {
@@ -113,7 +113,7 @@ func (r *report) account(ctx context.Context, clients Clients, account string) {
 	}), err)
 
 	buckets, err := listBuckets(ctx, clients.S3)
-	r.left("bucket", filter(names(buckets, func(b s3types.Bucket) *string { return b.Name }), ofRun), err)
+	r.left("bucket", filter(namesOf(buckets, func(b s3types.Bucket) *string { return b.Name }), ofRun), err)
 }
 
 // eks lists what an EKS run left in the region of the sandbox. No run creates
@@ -127,7 +127,7 @@ func (r *report) eks(ctx context.Context, clients Regional, env Env) {
 	r.volumes(ctx, clients.EC2, "EBS volume")
 
 	interfaces, interfacesErr := listInterfaces(ctx, clients.EC2, env.VPC)
-	r.left("network interface", names(interfaces, func(i ec2types.NetworkInterface) *string {
+	r.left("network interface", namesOf(interfaces, func(i ec2types.NetworkInterface) *string {
 		return i.NetworkInterfaceId
 	}), interfacesErr)
 
@@ -140,7 +140,7 @@ func (r *report) eks(ctx context.Context, clients Regional, env Env) {
 	r.loadBalancers(ctx, clients, env.VPC)
 
 	logGroups, err := listLogGroups(ctx, clients.Logs, logGroupRoot+r.run+"/")
-	r.left("log group", names(logGroups, func(g logstypes.LogGroup) *string { return g.LogGroupName }), err)
+	r.left("log group", namesOf(logGroups, func(g logstypes.LogGroup) *string { return g.LogGroupName }), err)
 
 	for _, repository := range env.Repositories {
 		var left []string
@@ -154,7 +154,7 @@ func (r *report) eks(ctx context.Context, clients Regional, env Env) {
 	}
 
 	schedules, err := listSchedules(ctx, clients.Scheduler, env.ScheduleGroup, r.run+"-")
-	scheduleNames := names(schedules, func(s schedulertypes.ScheduleSummary) *string { return s.Name })
+	scheduleNames := namesOf(schedules, func(s schedulertypes.ScheduleSummary) *string { return s.Name })
 	r.left("schedule", filter(scheduleNames, func(name string) bool {
 		return name == r.run+deleteClusterEnd || name == r.run+terminateEnd
 	}), err)
@@ -233,7 +233,7 @@ func (r *report) addresses(ctx context.Context, client EC2) {
 		}}}),
 		func(o *ec2.DescribeNatGatewaysOutput) []ec2types.NatGateway { return o.NatGateways },
 	)
-	r.left("NAT gateway", names(gateways, func(g ec2types.NatGateway) *string { return g.NatGatewayId }), err)
+	r.left("NAT gateway", namesOf(gateways, func(g ec2types.NatGateway) *string { return g.NatGatewayId }), err)
 
 	var left []string
 	addresses, err := client.DescribeAddresses(ctx, &ec2.DescribeAddressesInput{})
@@ -342,7 +342,7 @@ func (r *report) unread(what string, err error) {
 	_, _ = fmt.Fprintf(r.err, "failed to read: %s: %v\n", what, err)
 }
 
-func names[T any](items []T, name func(T) *string) []string {
+func namesOf[T any](items []T, name func(T) *string) []string {
 	all := make([]string, 0, len(items))
 	for _, item := range items {
 		all = append(all, aws.ToString(name(item)))

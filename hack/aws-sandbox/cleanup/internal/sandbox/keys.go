@@ -160,7 +160,7 @@ func listAliases(ctx context.Context, client KMS, key *string) ([]string, error)
 		ctx,
 		kms.NewListAliasesPaginator(client, &kms.ListAliasesInput{KeyId: key}),
 		func(o *kms.ListAliasesOutput) []string {
-			return names(o.Aliases, func(a kmstypes.AliasListEntry) *string { return a.AliasName })
+			return namesOf(o.Aliases, func(a kmstypes.AliasListEntry) *string { return a.AliasName })
 		},
 	)
 }

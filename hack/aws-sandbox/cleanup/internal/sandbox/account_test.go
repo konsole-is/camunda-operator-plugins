@@ -120,8 +120,14 @@ func TestSweepOfARunRemovesRoles(t *testing.T) {
 	t.Run("a role with a trust of no run whose inline policy another sweep deletes first", func(t *testing.T) {
 		c, role := otherRole(foreignAccountTrust)
 		role.inline, role.attached = []string{"grant-a"}, []string{"arn:p"}
-		c.fail["DeleteRolePolicy"] = apiError("NoSuchEntity")
-		c.fail["DetachRolePolicy"] = apiError("NoSuchEntity")
+		c.onCall = func(call string) {
+			switch {
+			case strings.HasPrefix(call, "DeleteRolePolicy"):
+				role.inline = nil
+			case strings.HasPrefix(call, "DetachRolePolicy"):
+				role.attached = nil
+			}
+		}
 		_, err := sweepAccount(t, c, ofRun(t, oneRun))
 		require.NoError(t, err)
 		assert.Contains(t, c.calls, "DeleteRole cpo-ci-other-hub-1")
@@ -206,7 +212,16 @@ func TestSweepTakesARoleOutOfItsInstanceProfiles(t *testing.T) {
 		c.roles["cpo-ci-1-hub-x"] = &fakeRole{trust: foreignAccountTrust, created: young, profiles: []string{"p1"}}
 		c.fail["ListInstanceProfilesForRole"] = apiError("AccessDenied")
 		_, err := sweepAccount(t, c, OlderThan(6, now))
-		assert.ErrorContains(t, err, "1 steps failed: remove role cpo-ci-1-hub-x")
+		require.ErrorContains(t, err, "1 steps failed: remove role cpo-ci-1-hub-x")
+		assert.ErrorContains(t, err, "DeleteConflict", "the refused listing does not hide why the delete failed")
+		assert.ErrorContains(t, err, "AccessDenied")
+	})
+	t.Run("a role that is gone before the listing of its profiles", func(t *testing.T) {
+		c := newCloud()
+		c.roles["cpo-ci-1-hub-x"] = &fakeRole{trust: foreignAccountTrust, created: young, profiles: []string{"p1"}}
+		c.fail["ListInstanceProfilesForRole"] = apiError("NoSuchEntity")
+		_, err := sweepAccount(t, c, OlderThan(6, now))
+		assert.NoError(t, err)
 	})
 }
 
@@ -277,6 +292,17 @@ func TestSweepPolicies(t *testing.T) {
 		c.fail["DeletePolicy"] = apiError("NoSuchEntity")
 		_, err := sweepAccount(t, c, OlderThan(6, now))
 		assert.NoError(t, err)
+	})
+	t.Run("a version that another sweep deletes first", func(t *testing.T) {
+		c := policies()
+		c.onCall = func(call string) {
+			if call == "DeletePolicyVersion cpo-ci-1-1-1-aws v2" {
+				c.policies["cpo-ci-1-1-1-aws"].versions = c.policies["cpo-ci-1-1-1-aws"].versions[:1]
+			}
+		}
+		_, err := sweepAccount(t, c, ofRun(t, oneRun))
+		require.NoError(t, err)
+		assert.Contains(t, c.calls, "DeletePolicy cpo-ci-1-1-1-aws")
 	})
 	t.Run("a delete that fails", func(t *testing.T) {
 		c := policies()
@@ -361,6 +387,20 @@ func TestSweepBuckets(t *testing.T) {
 		_, err := sweepAccount(t, c, ofRun(t, oneRun))
 		require.ErrorContains(t, err, "b: AccessDenied stuck")
 		assert.NotContains(t, c.calls, "DeleteBucket cpo-ci-1-1-1-backup")
+	})
+	t.Run("a key that XML cannot hold", func(t *testing.T) {
+		c := buckets()
+		c.buckets["cpo-ci-1-1-1-backup"].objects = map[string]string{"v1": "a\x01b"}
+		_, err := sweepAccount(t, c, ofRun(t, oneRun))
+		require.ErrorContains(t, err, `the key "a\x01b" cannot be in a delete request`)
+		assert.Empty(t, c.removals())
+	})
+	t.Run("a key with characters that S3 encodes", func(t *testing.T) {
+		c := buckets()
+		c.buckets["cpo-ci-1-1-1-backup"].objects = map[string]string{"v1": "a b+c%2F\r\n/é", "m1": "d e"}
+		_, err := sweepAccount(t, c, ofRun(t, oneRun))
+		require.NoError(t, err)
+		assert.NotContains(t, c.buckets, "cpo-ci-1-1-1-backup")
 	})
 	t.Run("tags that the role may not read belong to no run", func(t *testing.T) {
 		for _, code := range []string{"AccessDenied", "NoSuchBucket"} {
@@ -532,6 +572,14 @@ func TestAFailedListingFailsTheAccountSweepAndTheRestGoesOn(t *testing.T) {
 			"ListRoles": 2, "ListPolicies": 3, "ListOpenIDConnectProviders": 3, "ListBuckets": 2, "GetResources": 2,
 		}[call], call)
 	}
+}
+
+func TestAnEmptyAccountFailsTheSweep(t *testing.T) {
+	c, _ := otherRole(foreignAccountTrust)
+	c.account = ""
+	_, err := sweepAccount(t, c, OlderThan(6, now))
+	require.ErrorContains(t, err, "read the account")
+	assert.Empty(t, c.removals())
 }
 
 func TestAnAccountThatNoOneCanReadFailsTheSweep(t *testing.T) {
