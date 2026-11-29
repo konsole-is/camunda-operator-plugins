@@ -22,7 +22,11 @@ permissions:
 jobs:
   sweep:
     name: Sweep the AWS sandbox
-    if: github.repository == 'konsole-is/camunda-operator-plugins'
+    # A re-run keeps github.actor, so the user who starts or restarts the run
+    # must be that actor too.
+    if: >-
+      github.repository == 'konsole-is/camunda-operator-plugins' &&
+      github.triggering_actor == github.actor
     runs-on: ubuntu-latest
     # Runs of the trusted user need no approval. Each other run waits for an
     # approval in aws-sandbox-review. The CI role checks the actor too.

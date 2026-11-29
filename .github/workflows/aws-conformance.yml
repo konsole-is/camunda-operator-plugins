@@ -23,15 +23,15 @@ jobs:
   # its own run in the AWS sandbox. These checks are never required.
   conformance-aws:
     name: Conformance of aws (${{ matrix.set }}) in the AWS sandbox
-    # A re-run keeps github.actor, so the user who labels or restarts the run
+    # A re-run keeps github.actor, so the user who starts or restarts the run
     # must be that actor too. The CI role checks the actor ID in the token.
     if: >-
       github.repository == 'konsole-is/camunda-operator-plugins' &&
+      github.triggering_actor == github.actor &&
       (github.event_name != 'pull_request' ||
       (github.event.label.name == 'aws-sandbox' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID &&
-      github.triggering_actor == github.actor))
+      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ github.actor_id == vars.AWS_SANDBOX_ACTOR_ID && 'aws-sandbox' || 'aws-sandbox-review' }}
@@ -147,11 +147,11 @@ jobs:
     # The same condition as the job conformance-aws.
     if: >-
       github.repository == 'konsole-is/camunda-operator-plugins' &&
+      github.triggering_actor == github.actor &&
       (github.event_name != 'pull_request' ||
       (github.event.label.name == 'aws-sandbox' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID &&
-      github.triggering_actor == github.actor))
+      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ github.actor_id == vars.AWS_SANDBOX_ACTOR_ID && 'aws-sandbox' || 'aws-sandbox-review' }}
