@@ -1,6 +1,6 @@
 # AWS sandbox scripts
 
-The CI of the AWS plugins runs against a real AWS sandbox account. [`terraform/aws-sandbox`](../../terraform/aws-sandbox/README.md) sets up that account, and tells who gets its CI role and what a run can do there. This directory holds the scripts that a CI run uses.
+The CI of the AWS plugins runs against a real AWS sandbox account. [`terraform/aws-sandbox`](../../terraform/aws-sandbox/README.md) sets up that account, and tells who gets its CI role and what a run can do there. This directory holds the scripts that a CI run uses, and the command `cleanup`.
 
 ## A run in CI
 
@@ -50,7 +50,7 @@ Give each run an ID that starts with `cpo-ci-`, for example `cpo-ci-${{ github.r
     hack/aws-sandbox/teardown.sh "${RUN_ID}"
     ```
 
-    `teardown.sh` runs `sweep.sh --run` and `issuer.sh down`. It fails when `leftovers.sh` still finds a role, a managed policy, an OIDC provider, or a bucket whose name has the run ID.
+    `teardown.sh` runs `cleanup sweep --run` and `issuer.sh down`. It fails when `cleanup leftovers` still finds a role, a managed policy, an OIDC provider, or a bucket whose name has the run ID.
 
 ## An EKS run
 
@@ -58,9 +58,9 @@ The workflow `.github/workflows/eks-proof.yml` proves volume encryption and Pod 
 
 A run creates one EKS cluster with one `t3.xlarge` node, the volumes of one Camunda cluster, one KMS key, one hub role, and two images. `hack/aws-sandbox/eks-cluster.sh` creates the cluster, and `make journey-eks` runs the journey `eks` on it. The public endpoint of the cluster answers only the address of the runner of the job. The node and the pods use the private endpoint. A run takes 37 to 51 minutes and costs about 0.10 USD: the cluster lives about 25 minutes and the node about 15. Three layers remove what the run created:
 
-- The last step of the job runs `eks-teardown.sh` when the job passes or fails. It fails when `leftovers.sh --eks` still finds anything of the run.
+- The last step of the job runs `eks-teardown.sh` when the job passes or fails. It fails when `cleanup leftovers --eks` still finds anything of the run.
 - AWS ends the node and the cluster also when the job is gone. A schedule terminates the node 150 minutes after the start of the run, and the node shuts itself down a few minutes before that. A second schedule deletes the cluster after 160 minutes. Each image expires one day after its push.
-- The function `cpo-sandbox-sweep` of `terraform/aws-sandbox` removes each EKS run that is older than two hours, once an hour, with the rules of `sweep.sh` and `eks-sweep.sh` and the ages of `sweep-rules.json`. A failed pass sends an email to the alert addresses. The scheduled job `sweep-eks` in GitHub does the same as a fallback. GitHub can skip scheduled runs, so that job can come about 12 hours later.
+- The function `cpo-sandbox-sweep` of `terraform/aws-sandbox` removes each EKS run that is older than two hours, once an hour, with the rules and the ages of the command `cleanup`. A failed pass sends an email to the alert addresses. The scheduled job `sweep-eks` in GitHub does the same as a fallback. GitHub can skip scheduled runs, so that job can come about 12 hours later.
 
 Do not cancel a run. On a cancel, GitHub gives the cleanup step only five minutes, which can be too short for the teardown. A step that hangs fails at its time limit, and the cleanup then gets its full 30 minutes. If a run was cancelled, remove it by hand at once.
 
@@ -74,8 +74,25 @@ hack/aws-sandbox/eks-teardown.sh <run ID>
 To check every region for a run, use administrator credentials:
 
 ```sh
-hack/aws-sandbox/leftovers.sh --eks --all-regions <run ID>
+go run ./hack/aws-sandbox/cleanup leftovers --eks --all-regions <run ID>
 ```
+
+## The command cleanup
+
+The Go command `hack/aws-sandbox/cleanup` removes what runs left in the account, and lists what they left. CI, a person, and the function `cpo-sandbox-sweep` run the same command:
+
+| Command | What it does |
+| --- | --- |
+| `cleanup sweep --run <run ID>` | Removes the roles, managed policies, OIDC providers, buckets, and KMS keys of one run. |
+| `cleanup sweep --older-than <hours>` | Removes those of each run that are older than that age. |
+| `cleanup eks-sweep --run <run ID>`, `cleanup eks-sweep --older-than <hours>` | The same for the nodes, clusters, volumes, images, log groups, and schedules of EKS runs, and for what a deleted cluster left in the VPC. |
+| `cleanup leftovers [--eks] [--all-regions] <run ID>` | Prints what a run left. |
+
+A sweep exits 1 when a listing or a removal failed. `cleanup leftovers` exits 1 when it prints a line or a listing failed. Both exit 2 on wrong arguments. `go run` prints that code and exits 1.
+
+The package `hack/aws-sandbox/cleanup/internal/sandbox` holds the rules, and its `sweep-rules.json` holds the names, the ages, and the trust rules. The tests run with `make test`, against fakes of the AWS clients.
+
+Each job that creates something in AWS builds the command first, with the action `.github/actions/sandbox-cleanup`. It sets `SANDBOX_CLEANUP`, which the teardown scripts run. Without `SANDBOX_CLEANUP`, they use `go run`.
 
 ## The sweep
 
@@ -84,11 +101,11 @@ A cancelled job cannot remove its resources. The function `cpo-sandbox-sweep` in
 To do a sweep from your machine, use administrator credentials:
 
 ```sh
-AWS_REGION=eu-west-1 AWS_KMS_REPLICA_REGION=eu-central-1 hack/aws-sandbox/sweep.sh --older-than 6
+AWS_REGION=eu-west-1 AWS_KMS_REPLICA_REGION=eu-central-1 go run ./hack/aws-sandbox/cleanup sweep --older-than 6
 ```
 
-The ages are in `sweep-rules.json`, which `sweeper/sweeper.py`, `trust.jq`, and the workflow read. `make test-sweeper` tests the function without AWS. The job `sweep-eks` of the same workflow runs from `main` only, in the environment `aws-sandbox-sweep`, and removes each EKS cluster, node, volume, image, and schedule of an EKS run that is older than two hours. By hand, with administrator credentials:
+The job `sweep-eks` of the same workflow runs from `main` only, in the environment `aws-sandbox-sweep`, and removes each EKS cluster, node, volume, image, and schedule of an EKS run that is older than two hours. By hand, with administrator credentials:
 
 ```sh
-AWS_REGION=eu-west-1 AWS_EKS_VPC_ID=<VPC ID> hack/aws-sandbox/eks-sweep.sh --older-than 2
+AWS_REGION=eu-west-1 AWS_EKS_VPC_ID=<VPC ID> go run ./hack/aws-sandbox/cleanup eks-sweep --older-than 2
 ```

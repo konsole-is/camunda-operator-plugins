@@ -8,7 +8,7 @@
 #   issuer.sh down <run-id>       removes the OIDC provider and the documents
 #
 # Start kind with `kind create cluster --config <dir>/kind.yaml` after `up`.
-# `down` removes only the issuer. sweep.sh --run <run-id> removes what the
+# `down` removes only the issuer. cleanup sweep --run <run-id> removes what the
 # run created with the issuer.
 #
 # Needs AWS_REGION and AWS_ISSUER_BUCKET, and the credentials of the CI role.
