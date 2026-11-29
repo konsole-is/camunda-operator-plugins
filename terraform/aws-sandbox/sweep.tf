@@ -200,8 +200,8 @@ resource "aws_iam_role_policy_attachment" "eks_sweep" {
 }
 
 # Terraform builds the function from the checkout each time it reads its data
-# sources. A saved plan keeps the binary of its own build. One source and one
-# Go release give the same bytes, so a plan shows only a change of these.
+# sources. A saved plan holds only the path and the hash of the zip, so a later
+# plan can replace the zip that its apply uploads.
 data "external" "sweep" {
   program = [
     "${path.module}/../../hack/aws-sandbox/build-function.sh",
