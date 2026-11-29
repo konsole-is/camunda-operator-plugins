@@ -72,7 +72,7 @@ func TestSTSCasesInTheSandbox(t *testing.T) { runCases(t, sandboxAccount, stsCas
 
 func TestIAMCasesInTheSandbox(t *testing.T) { runCases(t, sandboxAccount, iamCases) }
 
-func TestKMSCasesInTheSandbox(t *testing.T) { runCases(t, sandboxAccount, kmsCases) }
+func TestKMSCasesInTheSandbox(t *testing.T) { runKMSCases(t, sandboxAccount(t)) }
 
 func TestS3BucketCasesInTheSandbox(t *testing.T) { runCases(t, sandboxAccount, s3BucketCases) }
 

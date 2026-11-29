@@ -160,10 +160,10 @@ jobs:
             echo "run=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          run=$(test/conformance/scope.sh "${PLUGIN}" "${BASE}" "${HEAD}")
+          run=$(hack/aws-sandbox/scope.sh conformance "${BASE}" "${HEAD}")
           echo "run=${run}" >> "${GITHUB_OUTPUT}"
           if [ "${run}" = false ]; then
-            echo "The change touches nothing that the conformance run of ${PLUGIN} uses." >> "${GITHUB_STEP_SUMMARY}"
+            echo "The change touches nothing that the sandbox sets of ${PLUGIN} test." >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Install the kind tools
@@ -286,15 +286,13 @@ jobs:
         run: |
           if [ "${GITHUB_EVENT_NAME}" != pull_request ]; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
+            echo "kms=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          # No pipe into grep -q: with pipefail, its early exit can fail git diff.
-          files=$(git diff --no-renames --name-only "${BASE}...${HEAD}")
-          run=false
-          if grep -qE '^(pkg/awskit/|go\.(mod|sum)$|hack/aws-sandbox/|\.github/workflows/conformance\.yml$)' <<< "${files}"; then
-            run=true
-          fi
+          run=$(hack/aws-sandbox/scope.sh fakes "${BASE}" "${HEAD}")
           echo "run=${run}" >> "${GITHUB_OUTPUT}"
+          kms=$(hack/aws-sandbox/scope.sh kms-fakes "${BASE}" "${HEAD}")
+          echo "kms=${kms}" >> "${GITHUB_OUTPUT}"
           if [ "${run}" = false ]; then
             echo "The change touches nothing that the shared cases of pkg/awskit use." >> "${GITHUB_STEP_SUMMARY}"
           fi
@@ -313,7 +311,8 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         env:
           AWS_ACCOUNT_ID: ${{ steps.aws.outputs.aws-account-id }}
-        run: go test -tags sandbox -count=1 -v -parallel 32 -timeout 40m -run 'CasesInTheSandbox$' ./pkg/awskit/
+          SKIP: ${{ steps.scope.outputs.kms == 'false' && '^TestKMSCases' || '' }}
+        run: go test -tags sandbox -count=1 -v -parallel 32 -timeout 40m -run 'CasesInTheSandbox$' -skip "${SKIP}" ./pkg/awskit/
 
       # The first session of the CI role can be over: it lasts one hour.
       - name: Get the credentials of the CI role for the cleanup
