@@ -1,0 +1,219 @@
+name: AWS conformance
+
+# Runs the conformance sets of aws and the shared cases of pkg/awskit in the
+# AWS sandbox: each week, when a maintainer starts it by hand, and once when
+# the trusted user of the sandbox adds the label aws-sandbox to a pull request
+# of this repository. AWS keeps each KMS key of a run for at least 7 days, so
+# no push starts it. See CONTRIBUTING.md.
+#
+# It has no concurrency group: each other label starts a run too, whose jobs
+# are skipped, and that run must not cancel or hold back a run in progress.
+on:
+  pull_request:
+    types: [labeled]
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Each set of the AWS sandbox gets its own job, its own kind cluster, and
+  # its own run in the AWS sandbox. These checks are never required.
+  conformance-aws:
+    name: Conformance of aws (${{ matrix.set }}) in the AWS sandbox
+    # A re-run keeps github.actor, so the user who starts or restarts the run
+    # must be that actor too. The CI role checks the actor ID in the token.
+    if: >-
+      github.repository == 'konsole-is/camunda-operator-plugins' &&
+      github.triggering_actor == github.actor &&
+      (github.event_name != 'pull_request' ||
+      (github.event.label.name == 'aws-sandbox' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ github.actor_id == vars.AWS_SANDBOX_ACTOR_ID && 'aws-sandbox' || 'aws-sandbox-review' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # One line for each set of test/conformance/aws/ that runs in the AWS
+        # sandbox. single-release runs the suite of each registration
+        # against one release. multi-release runs two releases in one
+        # namespace, and moves the second into the first. See CONTRIBUTING.md.
+        set:
+          - single-release
+          - multi-release
+    env:
+      PLUGIN: aws
+      CONFORMANCE_SET: ${{ matrix.set }}
+      KIND_CLUSTER: conformance
+      CONFORMANCE_REPORT: ${{ github.workspace }}/conformance-report/aws-${{ matrix.set }}.xml
+      # One run ID for each row. issuer.sh refuses an ID that does not match
+      # cpo-ci-[a-z0-9-]{1,40}.
+      RUN_ID: cpo-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_KMS_REPLICA_REGION: ${{ vars.AWS_KMS_REPLICA_REGION }}
+      AWS_ISSUER_BUCKET: ${{ vars.AWS_ISSUER_BUCKET }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install the kind tools
+        uses: ./.github/actions/kind-tools
+
+      - name: Get the credentials of the CI role
+        id: aws
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # ECR Public limits an anonymous pull, and test/kind/pod-identity-webhook.sh
+      # pulls its image on the runner. Its login token comes only from us-east-1.
+      - name: Log in to ECR Public
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Publish the issuer of the run
+        id: issuer
+        env:
+          AWS_ACCOUNT_ID: ${{ steps.aws.outputs.aws-account-id }}
+        run: |
+          echo "AWS_ACCOUNT_ID=${AWS_ACCOUNT_ID}" >> "${GITHUB_ENV}"
+          out=$(hack/aws-sandbox/issuer.sh up "${RUN_ID}" "${RUNNER_TEMP}/issuer")
+          echo "${out}"
+          echo "KIND_CONFIG=${RUNNER_TEMP}/issuer/kind.yaml" >> "${GITHUB_ENV}"
+          echo "AWS_OIDC_PROVIDER_ARN=$(sed -n 's/^provider=//p' <<< "${out}")" >> "${GITHUB_ENV}"
+
+      - name: Run the conformance suite on kind
+        run: make conformance-kind
+
+      - name: Upload the conformance report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-aws-${{ matrix.set }}
+          path: conformance-report/
+          if-no-files-found: warn
+
+      - name: Read the kind cluster
+        if: ${{ failure() }}
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl get pluginregistrations,pluginrequests,grants -A -o yaml || true
+          kubectl get leases -n camunda-operator-plugins -o wide || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -100 || true
+          for target in \
+            "camunda-operator-system deployment/camunda-operator-controller-manager" \
+            "default deployment/pod-identity-webhook"; do
+            read -r namespace workload <<< "${target}"
+            echo "=== logs of ${workload} in ${namespace}"
+            kubectl logs -n "${namespace}" "${workload}" --all-containers --tail=300 || true
+          done
+          # Each release of the plugin, with the name of its Pod on each line.
+          echo "=== logs of the releases of ${PLUGIN} in camunda-operator-plugins"
+          kubectl logs -n camunda-operator-plugins -l "app.kubernetes.io/name=${PLUGIN}" --all-containers --prefix --tail=300 || true
+
+      # The first session of the CI role can be over: it lasts one hour.
+      - name: Get the credentials of the CI role for the cleanup
+        if: ${{ always() && steps.issuer.outcome != 'skipped' }}
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The kind cluster goes first, so that no controller creates an object
+      # again. The step fails when the run left a role, a policy, an OIDC
+      # provider, or a bucket.
+      - name: Remove what the run created
+        if: ${{ always() && steps.issuer.outcome != 'skipped' }}
+        run: |
+          kind delete cluster --name "${KIND_CLUSTER}" || true
+          hack/aws-sandbox/teardown.sh "${RUN_ID}"
+
+  # The shared cases of pkg/awskit against the AWS sandbox, so that a fake
+  # that answers otherwise than AWS fails. The check is never required.
+  awskit-sandbox:
+    name: Fakes against the AWS sandbox
+    # The same condition as the job conformance-aws.
+    if: >-
+      github.repository == 'konsole-is/camunda-operator-plugins' &&
+      github.triggering_actor == github.actor &&
+      (github.event_name != 'pull_request' ||
+      (github.event.label.name == 'aws-sandbox' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor_id == vars.AWS_SANDBOX_ACTOR_ID))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ github.actor_id == vars.AWS_SANDBOX_ACTOR_ID && 'aws-sandbox' || 'aws-sandbox-review' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # leftovers.sh refuses an ID that does not match cpo-ci-[a-z0-9-]{1,40}.
+      RUN_ID: cpo-ci-${{ github.run_id }}-${{ github.run_attempt }}-awskit
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_KMS_REPLICA_REGION: ${{ vars.AWS_KMS_REPLICA_REGION }}
+      AWS_ISSUER_BUCKET: ${{ vars.AWS_ISSUER_BUCKET }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Get the credentials of the CI role
+        id: aws
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The cases wait for AWS to show each write, and a versioning case
+      # waits 15 minutes, so they run in parallel.
+      - name: Run the shared cases against the AWS sandbox
+        env:
+          AWS_ACCOUNT_ID: ${{ steps.aws.outputs.aws-account-id }}
+        run: go test -tags sandbox -count=1 -v -parallel 32 -timeout 40m -run 'CasesInTheSandbox$' ./pkg/awskit/
+
+      # The first session of the CI role can be over: it lasts one hour.
+      - name: Get the credentials of the CI role for the cleanup
+        if: ${{ always() && steps.aws.outcome != 'skipped' }}
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The step fails when the run left a role, a policy, or a bucket.
+      - name: Remove what the run created
+        if: ${{ always() && steps.aws.outcome != 'skipped' }}
+        run: hack/aws-sandbox/teardown.sh "${RUN_ID}"
+
+  report:
+    name: File an issue for a red weekly run
+    needs: [conformance-aws, awskit-sandbox]
+    if: ${{ failure() && github.event_name == 'schedule' && github.repository == 'konsole-is/camunda-operator-plugins' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+
+      - name: File or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: hack/failure-issue.sh "AWS conformance failed on main" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

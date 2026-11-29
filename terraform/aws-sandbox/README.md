@@ -43,8 +43,8 @@ The role trusts only the OIDC tokens of this repository, in one of two GitHub en
 
 | Environment | Runs | Approval |
 | --- | --- | --- |
-| `aws-sandbox` | The runs of one trusted user: the scheduled sweep, pushes to `main`, and the pull requests of that user. | None. The role also checks the actor ID in the token, so a changed workflow cannot use this environment for another user. |
-| `aws-sandbox-review` | Every other run, such as a pull request of another contributor or of Renovate. | A maintainer approves each run in GitHub. |
+| `aws-sandbox` | The runs of one trusted user: the scheduled runs, the runs that the user starts by hand, and the pull requests to which the user adds the label `aws-sandbox`. | None. The role also checks the actor ID in the token, so a changed workflow cannot use this environment for another user. |
+| `aws-sandbox-review` | Every other run, such as one that another maintainer starts by hand. | A maintainer approves each run in GitHub. |
 
 Three more environments have roles of their own:
 

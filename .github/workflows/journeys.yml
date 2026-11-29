@@ -127,6 +127,7 @@ jobs:
     if: >-
       github.repository == 'konsole-is/camunda-operator-plugins' &&
       github.event_name != 'pull_request' &&
+      github.triggering_actor == github.actor &&
       vars.AWS_SANDBOX_ACTOR_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
