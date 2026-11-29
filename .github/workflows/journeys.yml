@@ -165,6 +165,11 @@ jobs:
       - name: Raise vm.max_map_count for Elasticsearch
         run: sudo sysctl -w vm.max_map_count=262144
 
+      # Before the job creates anything in AWS, so that each cleanup step finds
+      # the command.
+      - name: Build the sandbox cleanup
+        uses: ./.github/actions/sandbox-cleanup
+
       - name: Get the credentials of the CI role
         id: aws
         uses: aws-actions/configure-aws-credentials@v6

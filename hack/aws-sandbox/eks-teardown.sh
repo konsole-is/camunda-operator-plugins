@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Removes what one EKS run created in the sandbox account: eks-sweep.sh --run
-# for the node, the cluster, the volumes, the images, and the schedules, then
-# sweep.sh --run for the hub role and the KMS key. It fails when
-# leftovers.sh --eks still finds anything of the run. It runs all three also
-# when one fails, so a run ID can be torn down again until it exits 0.
+# Removes what one EKS run created in the sandbox account: cleanup eks-sweep
+# --run for the node, the cluster, the volumes, the images, and the schedules,
+# then cleanup sweep --run for the hub role and the KMS key. It fails when
+# cleanup leftovers --eks still finds anything of the run. It runs all three
+# also when one fails, so a run ID can be torn down again until it exits 0.
 #
 # Usage: eks-teardown.sh <run-id>
 #
 # Needs AWS_REGION, AWS_EKS_VPC_ID, and the credentials of the role
-# cpo-sandbox-eks or of an administrator.
+# cpo-sandbox-eks or of an administrator. SANDBOX_CLEANUP is a built cleanup
+# command. Without it, the script needs Go.
 set -uo pipefail
 
 run=${1:-}
@@ -18,8 +19,16 @@ if ! [[ ${run} =~ ^cpo-ci-[a-z0-9-]{1,40}$ ]]; then
 fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+cleanup() {
+  if [ -n "${SANDBOX_CLEANUP:-}" ]; then
+    "${SANDBOX_CLEANUP}" "$@"
+  else
+    go run -C "${here}" ./cleanup "$@"
+  fi
+}
+
 failed=0
-"${here}/eks-sweep.sh" --run "${run}" || failed=1
-"${here}/sweep.sh" --run "${run}" || failed=1
-"${here}/leftovers.sh" --eks "${run}" || failed=1
+cleanup eks-sweep --run "${run}" || failed=1
+cleanup sweep --run "${run}" || failed=1
+cleanup leftovers --eks "${run}" || failed=1
 exit "${failed}"

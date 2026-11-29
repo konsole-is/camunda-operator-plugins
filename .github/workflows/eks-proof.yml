@@ -37,7 +37,7 @@ jobs:
     # Below the age limit of the EKS sweep, 2 hours, so the sweep never
     # removes a run in progress. The schedules of the run end the node and
     # the cluster later, at 150 and 160 minutes.
-    timeout-minutes: 110
+    timeout-minutes: 112
     # The role cpo-sandbox-eks trusts only this environment and the actor
     # AWS_SANDBOX_ACTOR_ID.
     environment: aws-eks
@@ -72,6 +72,11 @@ jobs:
       - name: Install the operator checkout and the cluster tools
         uses: ./.github/actions/kind-tools
 
+      # Before the job creates anything in AWS, so that each cleanup step finds
+      # the command.
+      - name: Build the sandbox cleanup
+        uses: ./.github/actions/sandbox-cleanup
+
       - name: Point kubectl at a file of the run
         run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig" >> "${GITHUB_ENV}"
 
@@ -89,9 +94,9 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-duration-seconds: 7200
 
-      # The waits of eks-cluster.sh take at most 25 minutes. With 3 minutes
+      # The waits of eks-cluster.sh take at most 25 minutes. With 5 minutes
       # of setup, 45 of the proof, 5 of the read, and 30 of the cleanup, the
-      # job stays within its 110.
+      # job stays within its 112.
       - name: Create the EKS cluster
         id: cluster
         timeout-minutes: 27
@@ -149,7 +154,7 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       # On a cancel, GitHub gives it only a few minutes. It fails when
-      # leftovers.sh still finds anything of the run.
+      # cleanup leftovers still finds anything of the run.
       - name: Remove what the run created
         if: ${{ always() && steps.cluster.outcome != 'skipped' }}
         timeout-minutes: 30

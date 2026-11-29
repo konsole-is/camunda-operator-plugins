@@ -1,0 +1,16 @@
+name: Sandbox cleanup
+description: >-
+  Builds the cleanup command of hack/aws-sandbox and sets SANDBOX_CLEANUP to
+  it, so that a cleanup step builds nothing. Set up Go before it, and run it
+  before the job creates anything in AWS.
+
+runs:
+  using: composite
+  steps:
+    # The Go module proxy sometimes drops a connection. The retry keeps one
+    # dropped download from failing the job.
+    - name: Build the cleanup command
+      shell: bash
+      run: |
+        hack/ci-retry.sh go build -o "${RUNNER_TEMP}/sandbox-cleanup" ./hack/aws-sandbox/cleanup
+        echo "SANDBOX_CLEANUP=${RUNNER_TEMP}/sandbox-cleanup" >> "${GITHUB_ENV}"
