@@ -13,6 +13,7 @@ cp "$here/teardown.sh" "$here/eks-teardown.sh" "$work/"
 cat > "$work/built" << 'STUB'
 #!/usr/bin/env bash
 echo "cleanup $*" >> "$WORK/calls"
+echo "${AWS_KMS_REPLICA_REGION:-none}" >> "$WORK/regions"
 exit "$(cat "$WORK/$1.code" 2> /dev/null || echo 0)"
 STUB
 cat > "$work/issuer.sh" << 'STUB'
@@ -67,6 +68,14 @@ for part in eks-sweep sweep leftovers; do
   teardown eks-teardown.sh 1 "$eks"
   rm "$work/$part.code"
 done
+
+name="the replica region"
+rm -f "$work/regions"
+AWS_KMS_REPLICA_REGION=eu-central-1 "$work/eks-teardown.sh" cpo-ci-1-1-eks > /dev/null 2>&1
+[ "$(sort -u "$work/regions")" = none ] || fail "$name" "an EKS teardown reads $(sort -u "$work/regions")"
+rm -f "$work/regions"
+AWS_KMS_REPLICA_REGION=eu-central-1 "$work/teardown.sh" cpo-ci-1-1-1 > /dev/null 2>&1
+[ "$(sort -u "$work/regions")" = eu-central-1 ] || fail "$name" "a teardown reads $(sort -u "$work/regions")"
 
 name="a teardown without a built command"
 unset SANDBOX_CLEANUP

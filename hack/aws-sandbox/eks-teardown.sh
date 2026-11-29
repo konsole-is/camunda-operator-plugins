@@ -18,6 +18,9 @@ if ! [[ ${run} =~ ^cpo-ci-[a-z0-9-]{1,40}$ ]]; then
   exit 2
 fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The role cpo-sandbox-eks may read no key outside AWS_REGION, and an EKS run
+# creates none there.
+unset AWS_KMS_REPLICA_REGION
 
 cleanup() {
   if [ -n "${SANDBOX_CLEANUP:-}" ]; then
