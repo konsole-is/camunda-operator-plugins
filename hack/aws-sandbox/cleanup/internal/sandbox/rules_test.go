@@ -17,6 +17,8 @@ limitations under the License.
 package sandbox
 
 import (
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,52 @@ func TestRules(t *testing.T) {
 func TestLoadRulesRefusesAnUnknownField(t *testing.T) {
 	_, err := loadRules([]byte(`{"tag_key": "cpo-ci-run", "run_prefx": "cpo-ci-"}`))
 	assert.ErrorContains(t, err, "run_prefx")
+}
+
+func TestLoadRulesRefusesAMissingOrEmptyField(t *testing.T) {
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(rulesFile, &fields))
+	require.Len(t, fields, 6)
+	load := func(name string, value any) error {
+		changed := maps.Clone(fields)
+		changed[name] = value
+		if value == nil {
+			delete(changed, name)
+		}
+		data, err := json.Marshal(changed)
+		require.NoError(t, err)
+		_, err = loadRules(data)
+		return err
+	}
+	require.NoError(t, load("run_prefix", "cpo-ci-"))
+
+	for name := range fields {
+		assert.ErrorContains(t, load(name, nil), name, "without the field")
+	}
+	for _, name := range []string{"tag_key", "run_prefix"} {
+		assert.ErrorContains(t, load(name, ""), name)
+	}
+	for _, name := range []string{"ignored_values", "trusted_services", "untrusted_provider_hosts"} {
+		assert.ErrorContains(t, load(name, []string{}), name)
+	}
+	for _, age := range []string{"sweep", "eks_sweep"} {
+		for _, hours := range []any{0, -1, nil} {
+			ages := map[string]any{"sweep": 6, "eks_sweep": 2}
+			ages[age] = hours
+			if hours == nil {
+				delete(ages, age)
+			}
+			assert.ErrorContains(t, load("older_than_hours", ages), "older_than_hours."+age, hours)
+		}
+	}
+}
+
+func TestAnEmptyValueIsNoRunWithoutTheRules(t *testing.T) {
+	saved := rules
+	t.Cleanup(func() { rules = saved })
+	rules.IgnoredValues = nil
+	assert.False(t, hasRun(""))
+	assert.False(t, OlderThan(6, now).matches("", old))
 }
 
 func TestOfRun(t *testing.T) {

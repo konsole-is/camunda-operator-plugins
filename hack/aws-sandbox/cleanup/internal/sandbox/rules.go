@@ -78,6 +78,26 @@ func loadRules(data []byte) (ruleSet, error) {
 	if err := decoder.Decode(&r); err != nil {
 		return ruleSet{}, fmt.Errorf("reading sweep-rules.json: %w", err)
 	}
+
+	// An empty rule matches each resource or trusts each principal.
+	var missing []string
+	for name, empty := range map[string]bool{
+		"tag_key":                    r.TagKey == "",
+		"run_prefix":                 r.RunPrefix == "",
+		"ignored_values":             len(r.IgnoredValues) == 0,
+		"older_than_hours.sweep":     r.OlderThanHours.Sweep == 0,
+		"older_than_hours.eks_sweep": r.OlderThanHours.EKSSweep == 0,
+		"trusted_services":           len(r.TrustedServices) == 0,
+		"untrusted_provider_hosts":   len(r.UntrustedProviderHosts) == 0,
+	} {
+		if empty {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return ruleSet{}, fmt.Errorf("sweep-rules.json has no value for %s", strings.Join(missing, ", "))
+	}
 	return r, nil
 }
 
@@ -138,7 +158,7 @@ func (s Selection) age(run string, created time.Time) string {
 }
 
 func hasRun(value string) bool {
-	return !slices.Contains(rules.IgnoredValues, value)
+	return value != "" && !slices.Contains(rules.IgnoredValues, value)
 }
 
 func namesRun(value string) bool {
