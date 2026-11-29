@@ -119,6 +119,7 @@ data "aws_iam_policy_document" "boundary" {
       "kms:ListKeys",
       "kms:ListAliases",
       "s3:ListAllMyBuckets",
+      "tag:GetResources",
     ]
     resources = ["*"]
   }
@@ -245,7 +246,7 @@ data "aws_iam_policy_document" "boundary" {
   # ECR Public gives its login token only in us-east-1.
   statement {
     effect      = "Deny"
-    not_actions = ["iam:*", "sts:*", "kms:*", "ecr-public:GetAuthorizationToken"]
+    not_actions = ["iam:*", "sts:*", "kms:*", "ecr-public:GetAuthorizationToken", "tag:GetResources"]
     resources   = ["*"]
     condition {
       test     = "StringNotEquals"
@@ -255,7 +256,7 @@ data "aws_iam_policy_document" "boundary" {
   }
   statement {
     effect    = "Deny"
-    actions   = ["kms:*"]
+    actions   = ["kms:*", "tag:GetResources"]
     resources = ["*"]
     condition {
       test     = "StringNotEquals"
@@ -320,6 +321,7 @@ data "aws_iam_policy_document" "ci_iam" {
       "kms:ListKeys",
       "kms:ListAliases",
       "s3:ListAllMyBuckets",
+      "tag:GetResources",
     ]
     resources = ["*"]
   }

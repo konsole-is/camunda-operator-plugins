@@ -86,6 +86,11 @@ rm -f "$stub/deleted"
 TAGS_ERROR=NoSuchEntity KEY_RUN=cpo-ci-1-1-10 "$here/sweep.sh" --run cpo-ci-1-1-1 > /dev/null 2>&1
 [ ! -e "$stub/deleted" ] || fail "$name" "scheduled the deletion of a key of another run"
 
+name="a key of another run that the sweep cannot read"
+TAGS_ERROR=NoSuchEntity KEY_RUN=cpo-ci-1-1-10 DESCRIBE_ERROR=AccessDeniedException "$here/sweep.sh" --run cpo-ci-1-1-1 > /dev/null 2>&1
+code=$?
+[ "$code" -eq 0 ] || fail "$name" "exit $code, want 0"
+
 name="a key that KMS deleted, which the tagging API still lists"
 rm -f "$stub/deleted"
 TAGS_ERROR=NoSuchEntity KEY_RUN=cpo-ci-1-1-1 DESCRIBE_ERROR=NotFoundException "$here/sweep.sh" --run cpo-ci-1-1-1 > /dev/null 2>&1

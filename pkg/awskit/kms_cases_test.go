@@ -35,7 +35,7 @@ import (
 var kmsCases = []awsCase{
 	{"finds a key by its alias in its region only", func(t *testing.T, a account) {
 		ctx := context.Background()
-		key := a.key(t, false)
+		key := a.kmsKey
 		alias, err := a.alias(t, "kms-alias", aws.ToString(key.KeyId))
 		require.NoError(t, err)
 
@@ -54,7 +54,7 @@ var kmsCases = []awsCase{
 		assert.True(t, awskit.IsNotFound(err), "an alias is in one region: %v", err)
 	}},
 	{"refuses an alias that exists", func(t *testing.T, a account) {
-		key := a.key(t, false)
+		key := a.kmsKey
 		suffix := "kms-alias-twice"
 		_, err := a.alias(t, suffix, aws.ToString(key.KeyId))
 		require.NoError(t, err)
@@ -64,9 +64,10 @@ var kmsCases = []awsCase{
 		assert.True(t, awskit.IsAlreadyExists(err), "a second CreateAlias: %v", err)
 	}},
 	{"gives a key without a policy the default key policy", func(t *testing.T, a account) {
-		key := a.key(t, false)
-
-		out, err := a.kmsIn(a.region).GetKeyPolicy(context.Background(), &kms.GetKeyPolicyInput{KeyId: key.KeyId})
+		out, err := a.kmsIn(a.region).GetKeyPolicy(
+			context.Background(),
+			&kms.GetKeyPolicyInput{KeyId: a.kmsKey.KeyId},
+		)
 
 		require.NoError(t, err)
 		type statement struct {
@@ -83,11 +84,10 @@ var kmsCases = []awsCase{
 	}},
 	{"replicates a multi-Region key once", func(t *testing.T, a account) {
 		ctx := context.Background()
-		key := a.key(t, true)
-		tags := a.tagged(map[string]string{"c": "d"})
+		key := a.kmsPrimary
+		tags := a.tagged(replicaTags)
 
 		assert.Regexp(t, `^mrk-[0-9a-f]{32}$`, aws.ToString(key.KeyId))
-		require.NoError(t, a.replicate(t, aws.ToString(key.KeyId), tags))
 		replica := a.kmsIn(a.replica)
 		a.eventually(t, func(c *assert.CollectT) {
 			out, err := replica.ListResourceTags(ctx, &kms.ListResourceTagsInput{KeyId: key.KeyId})
@@ -106,30 +106,23 @@ var kmsCases = []awsCase{
 			require.Len(c, config.ReplicaKeys, 1)
 			assert.Equal(c, a.replica, aws.ToString(config.ReplicaKeys[0].Region))
 		})
-		err := a.replicate(t, aws.ToString(key.KeyId), tags)
+		err := a.replicate(aws.ToString(key.KeyId), tags)
 		assert.True(t, awskit.IsAlreadyExists(err), "a second replica in one region: %v", err)
 	}},
 	{"gives a replica the rotation of its primary", func(t *testing.T, a account) {
 		ctx := context.Background()
-		key := a.key(t, true)
-		_, err := a.kmsIn(a.region).EnableKeyRotation(ctx, &kms.EnableKeyRotationInput{KeyId: key.KeyId})
-		require.NoError(t, err)
-
-		require.NoError(t, a.replicate(t, aws.ToString(key.KeyId), a.tags))
 
 		a.eventually(t, func(c *assert.CollectT) {
 			out, err := a.kmsIn(a.replica).GetKeyRotationStatus(
 				ctx,
-				&kms.GetKeyRotationStatusInput{KeyId: key.KeyId},
+				&kms.GetKeyRotationStatusInput{KeyId: a.kmsPrimary.KeyId},
 			)
 			require.NoError(c, err)
 			assert.True(c, out.KeyRotationEnabled)
 		})
 	}},
 	{"refuses to replicate a single-Region key", func(t *testing.T, a account) {
-		key := a.key(t, false)
-
-		err := a.replicate(t, aws.ToString(key.KeyId), a.tags)
+		err := a.replicate(aws.ToString(a.kmsKey.KeyId), a.tags)
 
 		assert.Equal(t, "UnsupportedOperationException", awskit.ErrorCode(err), "ReplicateKey: %v", err)
 	}},
@@ -169,7 +162,7 @@ var kmsCases = []awsCase{
 	{"holds a primary with a replica in PendingReplicaDeletion", func(t *testing.T, a account) {
 		ctx := context.Background()
 		key := a.key(t, true)
-		require.NoError(t, a.replicate(t, aws.ToString(key.KeyId), a.tags))
+		a.keyReplica(t, aws.ToString(key.KeyId), a.tags)
 		a.eventually(t, func(c *assert.CollectT) {
 			out, err := a.kmsIn(a.replica).DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: key.KeyId})
 			require.NoError(c, err)
@@ -192,12 +185,36 @@ var kmsCases = []awsCase{
 	}},
 }
 
-// replicate replicates the multi-Region key id into the replica region of
+// replicaTags are the tags of the shared replica beside those of the account.
+var replicaTags = map[string]string{"c": "d"}
+
+// runKMSCases creates the shared keys of the KMS cases, and runs the cases
+// on them.
+func runKMSCases(t *testing.T, a account) {
+	a.kmsKey, a.kmsPrimary = a.key(t, false), a.key(t, true)
+	_, err := a.kmsIn(a.region).EnableKeyRotation(
+		context.Background(),
+		&kms.EnableKeyRotationInput{KeyId: a.kmsPrimary.KeyId},
+	)
+	require.NoError(t, err)
+	a.keyReplica(t, aws.ToString(a.kmsPrimary.KeyId), a.tagged(replicaTags))
+
+	runCases(t, func(*testing.T) account { return a }, kmsCases)
+}
+
+// keyReplica replicates the multi-Region key id into the replica region of
 // the account, with tags, and schedules the deletion of the replica at the
-// end of the case. It returns the error of ReplicateKey.
-func (a account) replicate(t *testing.T, id string, tags map[string]string) error {
+// end of the test.
+func (a account) keyReplica(t *testing.T, id string, tags map[string]string) {
+	t.Helper()
 	t.Cleanup(func() { a.removeKey(t, a.replica, id) })
 
+	require.NoError(t, a.replicate(id, tags))
+}
+
+// replicate returns the error of ReplicateKey of the key id into the replica
+// region of the account, with tags.
+func (a account) replicate(id string, tags map[string]string) error {
 	_, err := a.kmsIn(a.region).ReplicateKey(context.Background(), &kms.ReplicateKeyInput{
 		KeyId:         aws.String(id),
 		ReplicaRegion: aws.String(a.replica),

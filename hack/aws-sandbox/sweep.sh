@@ -246,6 +246,8 @@ for region in "${AWS_REGION}" ${AWS_KMS_REPLICA_REGION:-}; do
   fi
   while read -r key tag; do
     [ -n "${key}" ] || continue
+    # KMS keeps the keys of older runs for days, and one read of each takes minutes.
+    [ -z "${run}" ] || [ "${tag}" = "${run}" ] || continue
     err=$(mktemp)
     if ! metadata=$(aws kms describe-key --region "${region}" --key-id "${key}" --query 'KeyMetadata.[KeyState, CreationDate]' --output text 2>"${err}"); then
       # The tagging index can still list a key that KMS deleted.
