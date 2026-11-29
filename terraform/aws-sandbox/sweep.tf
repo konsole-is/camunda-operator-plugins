@@ -199,18 +199,21 @@ resource "aws_iam_role_policy_attachment" "eks_sweep" {
   policy_arn = aws_iam_policy.sweep.arn
 }
 
-data "archive_file" "sweep" {
-  type        = "zip"
-  output_path = "${path.module}/.terraform/sweep.zip"
+# The plan builds the function, so a plan never deploys a binary of an older
+# source. The bytes follow from the source only, so a plan without a change of
+# the source shows no change.
+data "external" "sweep" {
+  program = [
+    "${path.module}/../../hack/aws-sandbox/build-function.sh",
+    "${path.module}/.terraform/sweep/bootstrap",
+  ]
+}
 
-  source {
-    content  = file("${path.module}/../../hack/aws-sandbox/sweeper/sweeper.py")
-    filename = "sweeper.py"
-  }
-  source {
-    content  = file("${path.module}/../../hack/aws-sandbox/sweep-rules.json")
-    filename = "sweep-rules.json"
-  }
+data "archive_file" "sweep" {
+  type             = "zip"
+  source_file      = data.external.sweep.result.path
+  output_path      = "${path.module}/.terraform/sweep.zip"
+  output_file_mode = "0755"
 }
 
 data "aws_iam_policy_document" "sweep_function_trust" {
@@ -264,14 +267,13 @@ resource "aws_lambda_function" "sweep" {
   function_name    = local.sweep_function
   description      = "Removes what CI runs left in the sandbox, once an hour."
   role             = aws_iam_role.sweep_function.arn
-  runtime          = "python3.13"
+  runtime          = "provided.al2023"
   architectures    = ["arm64"]
-  handler          = "sweeper.handler"
+  handler          = "bootstrap"
   filename         = data.archive_file.sweep.output_path
   source_code_hash = data.archive_file.sweep.output_base64sha256
-  # A pass in the account with no run used 112 of 128 MB.
-  memory_size = 256
-  timeout     = 300
+  memory_size      = 256
+  timeout          = 300
 
   environment {
     variables = {

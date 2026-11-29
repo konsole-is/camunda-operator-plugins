@@ -27,7 +27,7 @@ This configuration creates these resources:
 | Managed policy | `cpo-sandbox-sweep` | The list and delete rights of the sweeps, on resources of runs only. It allows no create, no tag write, and no pass of a role. |
 | IAM role | `cpo-sandbox-eks-sweep` | The role of the scheduled EKS sweep in GitHub, with `cpo-sandbox-sweep` only. |
 | GitHub environment | `aws-sandbox-sweep` | The environment of the scheduled EKS sweep: `main` only, no reviewer, with the variables `AWS_SWEEP_ROLE_ARN`, `AWS_REGION`, and `AWS_EKS_VPC_ID`. |
-| Lambda function | `cpo-sandbox-sweep` | The hourly sweep in AWS, from `hack/aws-sandbox/sweeper`. Its role `cpo-sandbox-sweep` has `cpo-sandbox-sweep` and the right to write its log group `/aws/lambda/cpo-sandbox-sweep`, which keeps logs for 3 days. |
+| Lambda function | `cpo-sandbox-sweep` | The hourly sweep in AWS, from `hack/aws-sandbox/cleanup`. Its role `cpo-sandbox-sweep` has `cpo-sandbox-sweep` and the right to write its log group `/aws/lambda/cpo-sandbox-sweep`, which keeps logs for 3 days. |
 | Schedule | `cpo-sandbox-sweep` | Runs the function once an hour, in the schedule group `cpo-sandbox-sweep`, as the role `cpo-sandbox-sweep-scheduler`. |
 | CloudWatch alarms | `cpo-sandbox-sweep-errors`, `cpo-sandbox-sweep-no-pass` | An email to `alert_emails` when a pass fails, or when no pass ran for two hours, through the SNS topic `cpo-sandbox-alerts`. |
 
@@ -94,7 +94,7 @@ The run role can create a cluster, an instance, or a volume only with the tag `c
 
 The EBS CSI controller and the release `aws` get their credentials from EKS Pod Identity, whose session names the cluster of the run. With it, they write only the run tag of their own run. The release changes only the roles, keys, aliases, and Pod Identity associations of its own run.
 
-IAM cannot limit what a trust policy holds, and a role of a run can change the trust of a role of a run. So the sweep removes each `cpo-ci-*` role, at any age, that trusts a principal that no run trusts: anyone, another account, an identity provider of GitHub or of another account, or a service other than EKS Pod Identity. `leftovers.sh` reports such a role.
+IAM cannot limit what a trust policy holds, and a role of a run can change the trust of a role of a run. So the sweep removes each `cpo-ci-*` role, at any age, that trusts a principal that no run trusts: anyone, another account, an identity provider of GitHub or of another account, or a service other than EKS Pod Identity. `cleanup leftovers` reports such a role.
 
 A cluster and a node that every removal missed cost about 6.90 USD a day: 2.40 USD for the cluster, 4.38 USD for the `t3.xlarge` node, and 0.12 USD for its public IPv4 address. The daily budget sends an email when a day costs more than `daily_budget_limit_usd` (2 USD by default). It stops nothing, and AWS updates its cost data up to three times a day, typically 8 to 12 hours apart.
 
@@ -106,7 +106,7 @@ AWS_REGION=eu-west-1 hack/aws-sandbox/eks-limits.sh
 
 ## Apply the configuration
 
-You need the Terraform of `.tool-versions`, the AWS CLI, administrator access to the account, and admin access to the repository.
+You need the Terraform of `.tool-versions`, Go, the AWS CLI, administrator access to the account, and admin access to the repository.
 
 1. Create the state bucket. Use versioning, block all public access, and add a bucket policy that refuses requests without TLS:
 
@@ -135,7 +135,7 @@ You need the Terraform of `.tool-versions`, the AWS CLI, administrator access to
       -var 'alert_emails=["<address>"]'
     ```
 
-    The apply also packs `hack/aws-sandbox/sweeper` into the function `cpo-sandbox-sweep`. Confirm the email of SNS that each address of `alert_emails` gets, or the alarms of the sweep send nothing.
+    The plan builds `hack/aws-sandbox/cleanup` for the function `cpo-sandbox-sweep` with `hack/aws-sandbox/build-function.sh`, and the apply uploads it. The build uses the Go release of `.tool-versions`, so the same source gives the same binary on each machine. A change of that release also shows as a change of the function. Confirm the email of SNS that each address of `alert_emails` gets, or the alarms of the sweep send nothing.
 
     The defaults of `variables.tf` are those of this repository. If the account already has an OIDC provider for `token.actions.githubusercontent.com`, add `-var github_oidc_provider_arn=<its ARN>`. `alert_emails` is required: the EKS run role is not created without a budget alert. In an account of an AWS organization, the management account must first enable "Linked account access" in its Cost Management preferences.
 

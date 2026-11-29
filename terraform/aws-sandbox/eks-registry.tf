@@ -1,6 +1,6 @@
 # The images of an EKS run: the operator and the aws plugin, built from the
 # commit of the run. A run pushes the tag <run-id> and its cleanup deletes it.
-# hack/aws-sandbox/eks-sweep.sh and leftovers.sh know these names.
+# hack/aws-sandbox/cleanup knows these names.
 resource "aws_ecr_repository" "eks" {
   for_each = toset(["camunda-operator", "aws"])
 
