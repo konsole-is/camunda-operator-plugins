@@ -106,7 +106,7 @@ AWS_REGION=eu-west-1 hack/aws-sandbox/eks-limits.sh
 
 ## Apply the configuration
 
-You need the Terraform of `.tool-versions`, Go, the AWS CLI, administrator access to the account, and admin access to the repository.
+You need the Terraform of `.tool-versions`, Go, `jq`, the AWS CLI, administrator access to the account, and admin access to the repository.
 
 1. Create the state bucket. Use versioning, block all public access, and add a bucket policy that refuses requests without TLS:
 
@@ -135,7 +135,7 @@ You need the Terraform of `.tool-versions`, Go, the AWS CLI, administrator acces
       -var 'alert_emails=["<address>"]'
     ```
 
-    The plan builds `hack/aws-sandbox/cleanup` for the function `cpo-sandbox-sweep` with `hack/aws-sandbox/build-function.sh`, and the apply uploads it. The build uses the Go release of `.tool-versions`, so the same source gives the same binary on each machine. A change of that release also shows as a change of the function. Confirm the email of SNS that each address of `alert_emails` gets, or the alarms of the sweep send nothing.
+    Each `terraform plan`, `apply`, and `destroy` builds `hack/aws-sandbox/cleanup` for the function `cpo-sandbox-sweep` with `hack/aws-sandbox/build-function.sh`, so each one needs Go. An apply uploads a changed binary. The build uses the Go release of `.tool-versions`, so the same source gives the same binary on each machine. A change of that release also shows as a change of the function. Confirm the email of SNS that each address of `alert_emails` gets, or the alarms of the sweep send nothing.
 
     The defaults of `variables.tf` are those of this repository. If the account already has an OIDC provider for `token.actions.githubusercontent.com`, add `-var github_oidc_provider_arn=<its ARN>`. `alert_emails` is required: the EKS run role is not created without a budget alert. In an account of an AWS organization, the management account must first enable "Linked account access" in its Cost Management preferences.
 

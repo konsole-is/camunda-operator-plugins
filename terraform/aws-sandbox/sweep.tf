@@ -199,9 +199,9 @@ resource "aws_iam_role_policy_attachment" "eks_sweep" {
   policy_arn = aws_iam_policy.sweep.arn
 }
 
-# The plan builds the function, so a plan never deploys a binary of an older
-# source. The bytes follow from the source only, so a plan without a change of
-# the source shows no change.
+# Terraform builds the function from the checkout each time it reads its data
+# sources. A saved plan keeps the binary of its own build. One source and one
+# Go release give the same bytes, so a plan shows only a change of these.
 data "external" "sweep" {
   program = [
     "${path.module}/../../hack/aws-sandbox/build-function.sh",
