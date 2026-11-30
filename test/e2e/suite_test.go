@@ -39,6 +39,7 @@ import (
 
 	fleetv1alpha1 "github.com/konsole-is/camunda-operator/api/fleet/v1alpha1"
 	pluginsv1alpha1 "github.com/konsole-is/camunda-operator/api/plugins/v1alpha1"
+	providersv1 "github.com/konsole-is/camunda-operator/api/providers/v1"
 	v1 "github.com/konsole-is/camunda-operator/api/v1"
 )
 
@@ -151,6 +152,7 @@ var _ = BeforeSuite(func() {
 	Expect(v1.AddToScheme(scheme)).To(Succeed())
 	Expect(fleetv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(pluginsv1alpha1.AddToScheme(scheme)).To(Succeed())
+	Expect(providersv1.AddToScheme(scheme)).To(Succeed())
 
 	var err error
 	k8s, err = client.New(restConfig, client.Options{Scheme: scheme})
