@@ -20,7 +20,7 @@ A route counts as accepted only when the controller of the GatewayClass of that 
 
 When an endpoint leaves `status.endpoints`, or the Optimize is deleted, the plugin deletes the route at the next reconcile.
 
-For each item of `policyTemplates` and each route, the plugin also writes one policy `<route>-policy` of the kind of the template, in the namespace of the claim. See [Route policies](#route-policies). The plugin applies the policies before the routes, and deletes them after the routes.
+For each item of `policyTemplates` and each route, the plugin also writes one policy of the kind of the template in the namespace of the claim. Its name is `<route>-httproute-policy` for an `HTTPRoute`, and `<route>-grpcroute-policy` for a `GRPCRoute`. See [Route policies](#route-policies). The plugin applies the policies before the routes, and deletes them after the routes.
 
 The plugin also writes:
 
@@ -174,7 +174,7 @@ spec:
             value: "198.51.100.0/24"
 ```
 
-The claim stores the names of its choices, such as `[office, vpn]`, and the request gets their values. For a claim `orders` with the request `orders-access`, the plugin writes the `SecurityPolicy` objects `orders-access-policy` for the `HTTPRoute` and `orders-access-grpc-policy` for the `GRPCRoute`. Each is in the namespace of the claim, and has `clientCIDRs` set to the networks of the claim.
+The claim stores the names of its choices, such as `[office, vpn]`, and the request gets their values. For a claim `orders` with the request `orders-access`, the plugin writes the `SecurityPolicy` objects `orders-access-httproute-policy` for the `HTTPRoute` and `orders-access-grpc-grpcroute-policy` for the `GRPCRoute`. Each is in the namespace of the claim, and has `clientCIDRs` set to the networks of the claim.
 
 The rules of a template:
 
@@ -226,7 +226,7 @@ When `policyTemplates` becomes empty, the policies go at once. When it drops a k
 | `PolicyKindNotInstalled` | `OutputsReady` and `Ready` of the request | The cluster did not serve the kind of a policy template when the controller started. Install the CRD of the kind, then restart the controller. |
 | `Invalid` and the other policy reasons | `Ready` of the request | The controller of the GatewayClass refused a policy. The message names the policy and gives the message of that controller. Correct the template or the parameter that it names. For `Conflicted`, remove the other policy of that kind from the route. |
 | `UnsupportedTarget` | `OutputsReady` and `Ready` of the request | The target kind is not `CamundaCluster` or `CamundaManagementCluster`. |
-| `ReconcileError` | `Ready` of the request | The message gives the error, for example a read of the target, of the Gateway, or of its GatewayClass, a list of the routes or the policies that failed, or a policy name that belongs to another request or owner. pluginkit tries again. |
+| `ReconcileError` | `Ready` of the request, and `OutputsReady` for a refused policy | The message gives the error, for example a read of the target, of the Gateway, or of its GatewayClass, a list of the routes or the policies that failed, or a policy of that name that the plugin did not create or that has another owner. Delete or rename such a policy. pluginkit tries again. |
 | `DeleteFailed` | `Ready` of a deleted request | The plugin could not delete a route or a policy of the request. The message gives the error. The finalizer stays, and pluginkit tries again. |
 
 A summary item `Certificate expires` with the value `unknown: <cause>` means that the plugin could not read the certificate. The request is still `Ready`. Usual causes:

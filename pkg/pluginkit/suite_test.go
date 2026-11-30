@@ -55,8 +55,10 @@ var (
 	drift   = &driftPlugin{values: map[string]string{}}
 	inputs  = &inputPlugin{}
 	labeled = &labelsPlugin{}
-	health  = &healthKnob{firstDelay: 2 * time.Second}
-	logs    = &syncBuffer{}
+	// labeledWrites holds the hooks before the writes of the manager.
+	labeledWrites = &writeHooks{}
+	health        = &healthKnob{firstDelay: 2 * time.Second}
+	logs          = &syncBuffer{}
 )
 
 func TestPluginkit(t *testing.T) {
@@ -91,6 +93,7 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
 		Logger:                 logger,
+		NewClient:              labeledWrites.newClient,
 		HealthProbeBindAddress: "0",
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 	})

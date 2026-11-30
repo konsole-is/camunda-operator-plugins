@@ -543,8 +543,8 @@ var _ = Describe("the gateway-access plugin", func() {
 		policies := policiesOf(Default, request)
 		Expect(policies).To(HaveLen(2))
 		for name, target := range map[string]map[string]any{
-			"orders-access-policy":      {"group": gatewayv1.GroupName, "kind": "HTTPRoute", "name": "orders-access"},
-			"orders-access-grpc-policy": {"group": gatewayv1.GroupName, "kind": "GRPCRoute", "name": "orders-access-grpc"},
+			"orders-access-httproute-policy":      {"group": gatewayv1.GroupName, "kind": "HTTPRoute", "name": "orders-access"},
+			"orders-access-grpc-grpcroute-policy": {"group": gatewayv1.GroupName, "kind": "GRPCRoute", "name": "orders-access-grpc"},
 		} {
 			policy := policyByName(policies, name)
 			targets, _, _ := unstructured.NestedSlice(policy.Object, "spec", "targetRefs")
@@ -558,8 +558,8 @@ var _ = Describe("the gateway-access plugin", func() {
 
 		Expect(read.Status.Resources).To(HaveLen(4))
 		Expect(read.Status.Resources).To(ContainElements(
-			HaveField("Name", "orders-access-policy"),
-			HaveField("Name", "orders-access-grpc-policy"),
+			HaveField("Name", "orders-access-httproute-policy"),
+			HaveField("Name", "orders-access-grpc-grpcroute-policy"),
 		))
 		for _, r := range read.Status.Resources {
 			Expect(r.OnOrphan).To(Equal(pluginsv1alpha1.OnOrphanDeleted))
@@ -568,8 +568,8 @@ var _ = Describe("the gateway-access plugin", func() {
 
 	It("reports the reason of a rejected policy", func() {
 		ns := newNamespace()
-		policyVerdicts.Store("ExamplePolicy refused-access-policy", verdictRefuse)
-		DeferCleanup(func() { policyVerdicts.Delete("ExamplePolicy refused-access-policy") })
+		policyVerdicts.Store("ExamplePolicy refused-access-httproute-policy", verdictRefuse)
+		DeferCleanup(func() { policyVerdicts.Delete("ExamplePolicy refused-access-httproute-policy") })
 		ordersCluster(ns)
 		request := policyRequest(ns, "refused-access", policyParams(examplePolicyTemplate()), "10.0.0.0/8")
 		Expect(k8s.Create(ctx, request)).To(Succeed())
@@ -578,15 +578,15 @@ var _ = Describe("the gateway-access plugin", func() {
 			ready := condition(readRequest(g, request), v1.ConditionReady)
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(ready.Reason).To(Equal("Invalid"))
-			g.Expect(ready.Message).To(ContainSubstring("ExamplePolicy refused-access-policy"))
+			g.Expect(ready.Message).To(ContainSubstring("ExamplePolicy refused-access-httproute-policy"))
 			g.Expect(ready.Message).To(ContainSubstring("the fake Gateway refuses the policy"))
 		}, timeout).Should(Succeed())
 	})
 
 	It("is Pending while no controller reports on a policy", func() {
 		ns := newNamespace()
-		policyVerdicts.Store("ExamplePolicy silent-access-policy", verdictIgnore)
-		DeferCleanup(func() { policyVerdicts.Delete("ExamplePolicy silent-access-policy") })
+		policyVerdicts.Store("ExamplePolicy silent-access-httproute-policy", verdictIgnore)
+		DeferCleanup(func() { policyVerdicts.Delete("ExamplePolicy silent-access-httproute-policy") })
 		ordersCluster(ns)
 		request := policyRequest(ns, "silent-access", policyParams(examplePolicyTemplate()), "10.0.0.0/8")
 		Expect(k8s.Create(ctx, request)).To(Succeed())
@@ -596,7 +596,7 @@ var _ = Describe("the gateway-access plugin", func() {
 			ready := condition(read, v1.ConditionReady)
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(ready.Reason).To(Equal("Pending"))
-			g.Expect(ready.Message).To(ContainSubstring("silent-access-policy"))
+			g.Expect(ready.Message).To(ContainSubstring("silent-access-httproute-policy"))
 			g.Expect(condition(read, pluginsv1alpha1.ConditionOutputsReady).Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(summaryValue(read, "Policies accepted").Value).To(Equal("1 of 2"))
 		}, timeout).Should(Succeed())
@@ -682,7 +682,7 @@ var _ = Describe("the gateway-access plugin", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(condition(readRequest(g, request), v1.ConditionReady).Status).To(Equal(metav1.ConditionTrue))
 		}, timeout).Should(Succeed())
-		before := policyByName(policiesOf(Default, request), "orders-access-policy")
+		before := policyByName(policiesOf(Default, request), "orders-access-httproute-policy")
 
 		open := examplePolicyTemplate()
 		open.Spec = json.RawMessage(`{"mode":"Allow"}`)
@@ -700,7 +700,7 @@ var _ = Describe("the gateway-access plugin", func() {
 		Consistently(func(g Gomega) {
 			policies := policiesOf(g, request)
 			g.Expect(policies).To(HaveLen(2))
-			after := policyByName(policies, "orders-access-policy")
+			after := policyByName(policies, "orders-access-httproute-policy")
 			g.Expect(after.GetUID()).To(Equal(before.GetUID()))
 			g.Expect(after.GetGeneration()).To(Equal(before.GetGeneration()))
 		}, 3*time.Second).Should(Succeed())
@@ -733,7 +733,7 @@ var _ = Describe("the gateway-access plugin", func() {
 
 	It("keeps the old kind of a policy until the Gateway accepts the new one", func() {
 		ns := newNamespace()
-		const refused = "SecondPolicy swap-access-policy"
+		const refused = "SecondPolicy swap-access-httproute-policy"
 		policyVerdicts.Store(refused, verdictRefuse)
 		DeferCleanup(func() { policyVerdicts.Delete(refused) })
 		ordersCluster(ns)
@@ -749,15 +749,16 @@ var _ = Describe("the gateway-access plugin", func() {
 			ready := condition(readRequest(g, request), v1.ConditionReady)
 			g.Expect(ready.Reason).To(Equal("Invalid"))
 			g.Expect(ready.Message).To(ContainSubstring(refused))
-			g.Expect(policyExists(g, ns, "swap-access-grpc-policy")).To(BeFalse(), "its replacement is accepted")
+			g.Expect(policyExists(g, ns, "swap-access-grpc-grpcroute-policy")).
+				To(BeFalse(), "its replacement is accepted")
 		}, timeout).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(policyExists(g, ns, "swap-access-policy")).To(BeTrue())
+			g.Expect(policyExists(g, ns, "swap-access-httproute-policy")).To(BeTrue())
 		}, 3*time.Second).Should(Succeed())
 
 		policyVerdicts.Delete(refused)
 		Eventually(func(g Gomega) {
-			replacement := policyByName(policiesOfKind(g, request, secondPolicyKind), "swap-access-policy")
+			replacement := policyByName(policiesOfKind(g, request, secondPolicyKind), "swap-access-httproute-policy")
 			annotations := replacement.GetAnnotations()
 			annotations["example.com/retry"] = "now"
 			replacement.SetAnnotations(annotations)
@@ -797,32 +798,52 @@ var _ = Describe("the gateway-access plugin", func() {
 		Expect(policyVersions(Default, request)).To(Equal(before))
 	})
 
-	It("refuses to write over the policy of another request", func() {
+	It("writes the policies of two requests whose routes share a name", func() {
 		ns := newNamespace()
 		ordersCluster(ns)
 		first := policyRequest(ns, "orders-access", policyParams(examplePolicyTemplate()), "10.0.0.0/8")
-		Expect(k8s.Create(ctx, first)).To(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(condition(readRequest(g, first), v1.ConditionReady).Status).To(Equal(metav1.ConditionTrue))
-		}, timeout).Should(Succeed())
+		// Its HTTPRoute has the name of the GRPCRoute of orders-access.
+		second := policyRequest(ns, "orders-access-grpc", policyParams(examplePolicyTemplate()), "172.16.0.0/12")
 
-		// The policy of its HTTPRoute has the name of the policy of the
-		// GRPCRoute of orders-access.
-		second := policyRequest(ns, "orders-access-grpc", policyParams(examplePolicyTemplate()), "0.0.0.0/0")
-		Expect(k8s.Create(ctx, second)).To(Succeed())
+		for _, request := range []*pluginsv1alpha1.PluginRequest{first, second} {
+			Expect(k8s.Create(ctx, request)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(condition(readRequest(g, request), v1.ConditionReady).Status).To(Equal(metav1.ConditionTrue))
+			}, timeout).Should(Succeed())
+		}
+
+		for name, want := range map[string]string{
+			"orders-access-grpc-grpcroute-policy": "10.0.0.0/8",
+			"orders-access-grpc-httproute-policy": "172.16.0.0/12",
+		} {
+			policies := append(policiesOf(Default, first), policiesOf(Default, second)...)
+			policy := policyByName(policies, name)
+			allowed, _, _ := unstructured.NestedStringSlice(policy.Object, "spec", "allowed")
+			Expect(allowed).To(Equal([]string{want}), name)
+		}
+	})
+
+	It("does not write over a policy that it did not create, and writes no route", func() {
+		ns := newNamespace()
+		ordersCluster(ns)
+		byHand := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"mode": "Allow"}}}
+		byHand.SetGroupVersionKind(examplePolicyKind)
+		byHand.SetNamespace(ns)
+		byHand.SetName("orders-access-httproute-policy")
+		Expect(k8s.Create(ctx, byHand)).To(Succeed())
+		request := policyRequest(ns, "orders-access", policyParams(examplePolicyTemplate()), "10.0.0.0/8")
+		Expect(k8s.Create(ctx, request)).To(Succeed())
 
 		Eventually(func(g Gomega) {
-			ready := condition(readRequest(g, second), v1.ConditionReady)
+			ready := condition(readRequest(g, request), v1.ConditionReady)
 			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(ready.Message).To(Equal(
-				`ExamplePolicy "orders-access-grpc-policy" belongs to the request orders-access`))
+			g.Expect(ready.Message).To(ContainSubstring(`ExamplePolicy "orders-access-httproute-policy" exists`))
 		}, timeout).Should(Succeed())
-		http, grpc := routesOf(Default, second)
+		http, grpc := routesOf(Default, request)
 		Expect(http).To(BeEmpty())
 		Expect(grpc).To(BeEmpty())
-		taken := policyByName(policiesOf(Default, first), "orders-access-grpc-policy")
-		allowed, _, _ := unstructured.NestedStringSlice(taken.Object, "spec", "allowed")
-		Expect(allowed).To(Equal([]string{"10.0.0.0/8"}))
+		Expect(k8s.Get(ctx, client.ObjectKeyFromObject(byHand), byHand)).To(Succeed())
+		Expect(byHand.Object["spec"]).To(Equal(map[string]any{"mode": "Allow"}))
 	})
 
 	It("deletes the policy of a route that goes", func() {
@@ -834,7 +855,7 @@ var _ = Describe("the gateway-access plugin", func() {
 
 		Eventually(func(g Gomega) {
 			g.Expect(policiesOf(g, request)).To(HaveLen(3))
-			g.Expect(policyExists(g, ns, "orders-access-optimize-policy")).To(BeTrue())
+			g.Expect(policyExists(g, ns, "orders-access-optimize-httproute-policy")).To(BeTrue())
 		}, timeout).Should(Succeed())
 
 		Expect(k8s.Delete(ctx, optimize)).To(Succeed())
@@ -843,7 +864,7 @@ var _ = Describe("the gateway-access plugin", func() {
 			err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: ns, Name: "orders-access-optimize"},
 				&gatewayv1.HTTPRoute{})
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Optimize route still exists: %v", err)
-			g.Expect(policyExists(g, ns, "orders-access-optimize-policy")).To(BeFalse())
+			g.Expect(policyExists(g, ns, "orders-access-optimize-httproute-policy")).To(BeFalse())
 			g.Expect(policiesOf(g, request)).To(HaveLen(2))
 		}, timeout).Should(Succeed())
 	})
@@ -856,7 +877,7 @@ var _ = Describe("the gateway-access plugin", func() {
 		Expect(k8s.Create(ctx, request)).To(Succeed())
 		optimize := ordersOptimize(ns)
 		Eventually(func(g Gomega) {
-			g.Expect(policyExists(g, ns, "orders-access-optimize-policy")).To(BeTrue())
+			g.Expect(policyExists(g, ns, "orders-access-optimize-httproute-policy")).To(BeTrue())
 		}, timeout).Should(Succeed())
 
 		var route gatewayv1.HTTPRoute
@@ -874,7 +895,7 @@ var _ = Describe("the gateway-access plugin", func() {
 			g.Expect(route.DeletionTimestamp).NotTo(BeNil())
 		}, timeout).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(policyExists(g, ns, "orders-access-optimize-policy")).To(BeTrue())
+			g.Expect(policyExists(g, ns, "orders-access-optimize-httproute-policy")).To(BeTrue())
 		}, 3*time.Second).Should(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -884,7 +905,7 @@ var _ = Describe("the gateway-access plugin", func() {
 		}, timeout).Should(Succeed())
 
 		Eventually(func(g Gomega) {
-			g.Expect(policyExists(g, ns, "orders-access-optimize-policy")).To(BeFalse())
+			g.Expect(policyExists(g, ns, "orders-access-optimize-httproute-policy")).To(BeFalse())
 			g.Expect(policiesOf(g, request)).To(HaveLen(2))
 		}, timeout).Should(Succeed())
 	})
@@ -934,7 +955,7 @@ var _ = Describe("the gateway-access plugin", func() {
 			g.Expect(route.DeletionTimestamp).NotTo(BeNil())
 		}, timeout).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(policyExists(g, ns, "orders-access-policy")).To(BeTrue())
+			g.Expect(policyExists(g, ns, "orders-access-httproute-policy")).To(BeTrue())
 		}, 3*time.Second).Should(Succeed())
 
 		Expect(k8s.Get(ctx, key, &route)).To(Succeed())

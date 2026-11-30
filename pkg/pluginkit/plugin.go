@@ -168,9 +168,9 @@ type Config struct {
 	// propagation, the garbage collector deletes the objects with an owner
 	// reference in any order. Delete must delete the objects of these kinds,
 	// and so must Orphan unless they stay. A change to an object reconciles
-	// its request again. An object that another owner controls, or that
-	// carries the request label of another request, is a ReconcileError.
-	// Setup refuses a cluster-scoped kind, and a kind that is also in Owns.
+	// its request again. An object of another owner or request, or that
+	// pluginkit did not write, is a ReconcileError. Setup refuses a
+	// cluster-scoped kind, and a kind that is also in Owns.
 	OwnsByLabels []client.Object
 	// Health checks the plugin, for example its cloud credentials. It sets
 	// Ready of each registration. Nil is always healthy.

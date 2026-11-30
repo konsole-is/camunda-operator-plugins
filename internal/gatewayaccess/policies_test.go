@@ -19,12 +19,14 @@ package gatewayaccess
 import (
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pluginsv1alpha1 "github.com/konsole-is/camunda-operator/api/plugins/v1alpha1"
@@ -90,7 +92,7 @@ func TestPolicies_OnePolicyForEachTemplateAndRoute(t *testing.T) {
 
 	require.Nil(t, refused)
 	require.Len(t, got, 2)
-	assert.Equal(t, "orders-access-policy", got[0].GetName())
+	assert.Equal(t, "orders-access-httproute-policy", got[0].GetName())
 	assert.Equal(t, examplePolicy, got[0].GroupVersionKind())
 	assert.Empty(t, got[0].GetNamespace(), "pluginkit puts it in the namespace of the request")
 	assert.Empty(t, got[0].GetOwnerReferences(), "pluginkit ties it to the request")
@@ -102,7 +104,7 @@ func TestPolicies_OnePolicyForEachTemplateAndRoute(t *testing.T) {
 			"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders-access",
 		}},
 	}, spec)
-	assert.Equal(t, "orders-access-grpc-policy", got[1].GetName())
+	assert.Equal(t, "orders-access-grpc-grpcroute-policy", got[1].GetName())
 	targets, _, _ := unstructured.NestedSlice(got[1].Object, "spec", "targetRefs")
 	assert.Equal(t, []any{map[string]any{
 		"group": "gateway.networking.k8s.io", "kind": "GRPCRoute", "name": "orders-access-grpc",
@@ -289,9 +291,26 @@ func TestPolicies_KindsThatDifferInTheGroupOnlyAreTwoPolicies(t *testing.T) {
 	got := managementPolicies(t, "["+exampleTemplate+","+otherGroupTemplate+"]")
 
 	require.Len(t, got, 2)
-	assert.Equal(t, "orders-access-policy", got[0].GetName())
-	assert.Equal(t, "orders-access-policy", got[1].GetName())
+	assert.Equal(t, "orders-access-httproute-policy", got[0].GetName())
+	assert.Equal(t, "orders-access-httproute-policy", got[1].GetName())
 	assert.NotEqual(t, KeyOfPolicy(got[0]), KeyOfPolicy(got[1]))
+}
+
+func TestPolicyName_TwoRoutesOfOneNameHaveTwoNames(t *testing.T) {
+	// The GRPCRoute of the request orders, and the HTTPRoute of the request
+	// orders-grpc.
+	assert.NotEqual(
+		t,
+		PolicyName(RouteKey{Kind: "GRPCRoute", Name: "orders-grpc"}),
+		PolicyName(RouteKey{Kind: "HTTPRoute", Name: "orders-grpc"}),
+	)
+}
+
+func TestPolicyName_IsValidForTheLongestRouteName(t *testing.T) {
+	// The request name is the value of a label.
+	route := strings.Repeat("a", validation.LabelValueMaxLength) + optimizeRouteSuffix
+
+	assert.Empty(t, validation.IsDNS1123Subdomain(PolicyName(RouteKey{Kind: "HTTPRoute", Name: route})))
 }
 
 func TestPolicies_TheOrderOfTheTemplatesChangesNoPolicy(t *testing.T) {

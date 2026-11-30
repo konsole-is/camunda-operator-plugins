@@ -19,6 +19,7 @@ package pluginkit_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,8 +27,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	pluginsv1alpha1 "github.com/konsole-is/camunda-operator/api/plugins/v1alpha1"
@@ -102,35 +105,168 @@ var _ = Describe("an object of Config.OwnsByLabels", func() {
 		Expect(condition(Default, first, v1.ConditionReady).Status).To(Equal(metav1.ConditionTrue))
 	})
 
-	It("is refused while another owner controls it", func() {
-		foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-			Name: labelsObjectName,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "apps/v1", Kind: "Deployment", Name: "web", UID: "uid-of-web", Controller: new(true),
-			}},
-		}}
-		request := createRequest("labels-controlled", forLabelsPlugin, func(r *pluginsv1alpha1.PluginRequest) {
-			foreign.Namespace = r.Namespace
-			Expect(k8s.Create(ctx, foreign)).To(Succeed())
-		})
+	DescribeTable(
+		"is refused while another object owns it",
+		func(namespace string, labels map[string]string, controller bool) {
+			request := createRequest(namespace, forLabelsPlugin, func(r *pluginsv1alpha1.PluginRequest) {
+				Expect(k8s.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Namespace: r.Namespace,
+					Name:      labelsObjectName,
+					Labels:    labels,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "apps/v1",
+							Kind:       "Deployment",
+							Name:       "web",
+							UID:        "uid-of-web",
+							Controller: &controller,
+						},
+					},
+				}})).To(Succeed())
+			})
 
-		Eventually(func(g Gomega) {
-			ready := condition(g, request, v1.ConditionReady)
-			g.Expect(ready.Reason).To(Equal(pluginkit.ReasonReconcileError))
-			g.Expect(ready.Message).To(Equal(`ConfigMap "labeled" is controlled by Deployment web`))
-		}).Should(Succeed())
-		Expect(readLabeled(Default, request).Data).To(BeEmpty())
-	})
+			Eventually(func(g Gomega) {
+				for _, conditionType := range []string{pluginsv1alpha1.ConditionOutputsReady, v1.ConditionReady} {
+					c := condition(g, request, conditionType)
+					g.Expect(c.Reason).To(Equal(pluginkit.ReasonReconcileError))
+					g.Expect(c.Message).To(Equal(`ConfigMap "labeled" has an owner reference to Deployment web`))
+				}
+			}).Should(Succeed())
+			Expect(readLabeled(Default, request).Data).To(BeEmpty())
+		},
+		Entry("as its controller", "labels-controlled", nil, true),
+		Entry("without controlling it", "labels-referenced", nil, false),
+		Entry(
+			"without controlling it, and it has the labels of the request",
+			"labels-referenced-ours",
+			map[string]string{
+				pluginsv1alpha1.LabelRegistration: labelsRegistrationName,
+				pluginsv1alpha1.LabelRequest:      testRequestName,
+			},
+			false,
+		),
+	)
 
-	It("takes over an object of its name that has no controller and no request", func() {
-		request := createRequest("labels-adopt", forLabelsPlugin, func(r *pluginsv1alpha1.PluginRequest) {
+	It("is refused while it exists without the label of a request", func() {
+		request := createRequest("labels-unlabeled", forLabelsPlugin, func(r *pluginsv1alpha1.PluginRequest) {
 			Expect(k8s.Create(ctx, &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Namespace: r.Namespace, Name: labelsObjectName},
 			})).To(Succeed())
 		})
 
+		Eventually(func(g Gomega) {
+			ready := condition(g, request, v1.ConditionReady)
+			g.Expect(ready.Reason).To(Equal(pluginkit.ReasonReconcileError))
+			g.Expect(ready.Message).To(Equal(
+				`ConfigMap "labeled" exists without the label plugins.camunda.io/request of the request`))
+		}).Should(Succeed())
+		cm := readLabeled(Default, request)
+		Expect(cm.Labels).To(BeEmpty())
+		Expect(cm.Data).To(BeEmpty())
+	})
+
+	It("is taken over by a later request of the same name", func() {
+		first := createRequest("labels-again", forLabelsPlugin, func(r *pluginsv1alpha1.PluginRequest) {
+			r.Spec.DeletionPolicy = pluginsv1alpha1.DeletionPolicyOrphan
+		})
+		waitReady(first)
+		kept := readLabeled(Default, first).UID
+		second := first.DeepCopy()
+		second.ObjectMeta = metav1.ObjectMeta{Namespace: first.Namespace, Name: first.Name, Labels: first.Labels}
+		Expect(k8s.Delete(ctx, first)).To(Succeed())
+		Eventually(gone(first)).Should(BeTrue())
+
+		Expect(k8s.Create(ctx, second)).To(Succeed())
+
+		waitReady(second)
+		Expect(readLabeled(Default, second).UID).To(Equal(kept))
+	})
+
+	It("keeps the object of another request that came between the read and the create", func() {
+		const ns = "labels-race-create"
+		labeledWrites.before(ns, func(client.Object, client.Patch) error {
+			return k8s.Create(ctx, labeledOf(ns, "payments-test"))
+		})
+		request := createRequest(ns, forLabelsPlugin)
+
+		Eventually(func(g Gomega) {
+			g.Expect(condition(g, request, v1.ConditionReady).Message).
+				To(Equal(`ConfigMap "labeled" belongs to the request payments-test`))
+		}).Should(Succeed())
+		cm := readLabeled(Default, request)
+		Expect(cm.Labels).To(HaveKeyWithValue(pluginsv1alpha1.LabelRequest, "payments-test"))
+		Expect(cm.Data).To(Equal(map[string]string{"value": "payments"}))
+	})
+
+	It("keeps the object of another request that replaced it between the read and the apply", func() {
+		const ns = "labels-race-replace"
+		request := createRequest(ns, forLabelsPlugin)
 		waitReady(request)
-		Expect(readLabeled(Default, request).Labels).To(HaveKeyWithValue(pluginsv1alpha1.LabelRequest, testRequestName))
+		replaced := make(chan error, 1)
+		labeledWrites.before(ns, func(client.Object, client.Patch) error {
+			err := k8s.Delete(ctx, readLabeled(Default, request))
+			if err == nil {
+				err = k8s.Create(ctx, labeledOf(ns, "payments-test"))
+			}
+			replaced <- err
+			return err
+		})
+
+		changeLabeled(request, func(cm *corev1.ConfigMap) { cm.Data["value"] = "changed" })
+		Eventually(replaced).Should(Receive(Succeed()))
+
+		Eventually(func(g Gomega) {
+			g.Expect(condition(g, request, v1.ConditionReady).Message).
+				To(Equal(`ConfigMap "labeled" belongs to the request payments-test`))
+		}).Should(Succeed())
+		cm := readLabeled(Default, request)
+		Expect(cm.Labels).To(HaveKeyWithValue(pluginsv1alpha1.LabelRequest, "payments-test"))
+		Expect(cm.Data).To(Equal(map[string]string{"value": "payments"}))
+	})
+
+	It("loses a field that the plugin set at its create and then drops", func() {
+		labeled.setData(map[string]string{"value": wantedValue, "extra": "set"})
+		DeferCleanup(func() { labeled.setData(nil) })
+		request := createRequest("labels-field", forLabelsPlugin)
+		waitReady(request)
+		created := readLabeled(Default, request)
+		Expect(created.Data).To(HaveKey("extra"))
+		Expect(created.ManagedFields).To(ConsistOf(HaveField("Operation", metav1.ManagedFieldsOperationApply)))
+
+		labeled.setData(nil)
+		updateRequest(request, func(r *pluginsv1alpha1.PluginRequest) { r.Labels["touched"] = "yes" })
+
+		Eventually(func(g Gomega) {
+			cm := readLabeled(g, request)
+			g.Expect(cm.Data).To(Equal(map[string]string{"value": wantedValue}))
+			g.Expect(cm.UID).To(Equal(created.UID))
+		}).Should(Succeed())
+	})
+
+	It("loses a field that the plugin drops after a stop between the create and the apply", func() {
+		const ns = "labels-crash"
+		labeled.setData(map[string]string{"value": wantedValue, "extra": "set"})
+		DeferCleanup(func() { labeled.setData(nil) })
+		stopped := make(chan struct{})
+		labeledWrites.before(ns, func(_ client.Object, patch client.Patch) error {
+			if patch == nil {
+				return errNextWrite
+			}
+			labeled.setData(nil)
+			close(stopped)
+			return errors.New("the plugin stopped")
+		})
+		request := createRequest(ns, forLabelsPlugin)
+		Eventually(stopped).Should(BeClosed())
+		created := readLabeled(Default, request)
+		Expect(created.Data).To(HaveKey("extra"), "the create wrote the whole object")
+
+		waitReady(request)
+
+		cm := readLabeled(Default, request)
+		Expect(cm.UID).To(Equal(created.UID))
+		Expect(cm.Data).To(Equal(map[string]string{"value": wantedValue}))
+		Expect(cm.ManagedFields).To(ConsistOf(HaveField("Operation", metav1.ManagedFieldsOperationApply)))
 	})
 
 	It("is released by the Orphan policy when it still has an owner reference", func() {
@@ -178,6 +314,14 @@ type labelsPlugin struct {
 	mu sync.Mutex
 	// err is the error of Delete and of Orphan.
 	err error
+	// data is the data of the ConfigMap. Nil is the wanted value only.
+	data map[string]string
+}
+
+func (p *labelsPlugin) setData(data map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.data = data
 }
 
 func (p *labelsPlugin) setErr(err error) {
@@ -190,9 +334,16 @@ func (p *labelsPlugin) Reconcile(
 	context.Context,
 	pluginkit.Request[struct{}, map[string]string],
 ) (pluginkit.Result, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	data := map[string]string{"value": wantedValue}
+	if p.data != nil {
+		data = maps.Clone(p.data)
+	}
 	return pluginkit.Result{Objects: []client.Object{&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: labelsObjectName},
-		Data:       map[string]string{"value": wantedValue},
+		Data:       data,
 	}}}, nil
 }
 
@@ -204,6 +355,88 @@ func (p *labelsPlugin) Delete(context.Context, pluginkit.Request[struct{}, map[s
 
 func (p *labelsPlugin) Orphan(ctx context.Context, req pluginkit.Request[struct{}, map[string]string]) error {
 	return p.Delete(ctx, req)
+}
+
+// errNextWrite, as the error of a hook of writeHooks, lets the write pass and
+// keeps the hook for the next write.
+var errNextWrite = errors.New("keep the hook for the next write")
+
+// writeHooks runs a hook before a create or a patch of the labels plugin of
+// its object, by namespace.
+type writeHooks struct {
+	mu    sync.Mutex
+	hooks map[string]func(obj client.Object, patch client.Patch) error
+}
+
+// before runs hook once, before the next write in namespace. A create has no
+// patch. The write fails with the error of hook.
+func (w *writeHooks) before(namespace string, hook func(obj client.Object, patch client.Patch) error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.hooks == nil {
+		w.hooks = map[string]func(client.Object, client.Patch) error{}
+	}
+	w.hooks[namespace] = hook
+}
+
+func (w *writeHooks) run(obj client.Object, patch client.Patch) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	hook := w.hooks[obj.GetNamespace()]
+	if hook == nil || obj.GetName() != labelsObjectName {
+		return nil
+	}
+
+	err := hook(obj, patch)
+	if errors.Is(err, errNextWrite) {
+		return nil
+	}
+	delete(w.hooks, obj.GetNamespace())
+	return err
+}
+
+// newClient is a client.NewClientFunc whose writes run the hooks of w.
+func (w *writeHooks) newClient(cfg *rest.Config, opts client.Options) (client.Client, error) {
+	c, err := client.NewWithWatch(cfg, opts)
+	if err != nil {
+		return nil, err
+	}
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := w.run(obj, nil); err != nil {
+				return err
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Patch: func(
+			ctx context.Context,
+			c client.WithWatch,
+			obj client.Object,
+			patch client.Patch,
+			opts ...client.PatchOption,
+		) error {
+			if err := w.run(obj, patch); err != nil {
+				return err
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}), nil
+}
+
+// labeledOf returns the object that the labels plugin of another controller
+// writes for the request named request in namespace.
+func labeledOf(namespace, request string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace,
+			Name:      labelsObjectName,
+			Labels: map[string]string{
+				pluginsv1alpha1.LabelRegistration: labelsRegistrationName,
+				pluginsv1alpha1.LabelRequest:      request,
+			},
+		},
+		Data: map[string]string{"value": "payments"},
+	}
 }
 
 func labelsRegistration() pluginsv1alpha1.PluginRegistration {

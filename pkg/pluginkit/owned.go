@@ -46,6 +46,12 @@ const (
 	clusterScoped
 )
 
+// ownedObject is an object to apply, as prepareOwned returns it.
+type ownedObject struct {
+	*unstructured.Unstructured
+	owned ownership
+}
+
 // prepareOwned returns a copy of obj, ready to apply for req: without its
 // status, and with the registration and request labels added to its own. A
 // namespaced object goes to the namespace of req when it names none. Only an
@@ -115,44 +121,6 @@ func prepareOwned(
 	}
 
 	return u, nil
-}
-
-// checkNotForeign returns an error when the live object of the kind, the
-// namespace, and the name of obj has a controller other than req, or the
-// request label of another request. It reads with reader. Without an owner
-// reference in obj, the API server does not refuse the apply over such an
-// object.
-func checkNotForeign(
-	ctx context.Context,
-	reader client.Reader,
-	req *pluginsv1alpha1.PluginRequest,
-	obj *unstructured.Unstructured,
-) error {
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(obj.GroupVersionKind())
-	err := reader.Get(ctx, client.ObjectKeyFromObject(obj), live)
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("reading %s %q: %w", obj.GetKind(), obj.GetName(), err)
-	}
-
-	if controller := metav1.GetControllerOf(live); controller != nil && controller.UID != req.UID {
-		return fmt.Errorf(
-			"%s %q is controlled by %s %s",
-			obj.GetKind(),
-			obj.GetName(),
-			controller.Kind,
-			controller.Name,
-		)
-	}
-
-	if name := live.GetLabels()[pluginsv1alpha1.LabelRequest]; name != "" && name != req.Name {
-		return fmt.Errorf("%s %q belongs to the request %s", obj.GetKind(), obj.GetName(), name)
-	}
-
-	return nil
 }
 
 // DeleteOwned deletes the object name of the kind of obj in the namespace of

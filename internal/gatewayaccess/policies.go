@@ -265,7 +265,7 @@ func policyOf(gvk schema.GroupVersionKind, spec map[string]any, route client.Obj
 
 	policy := &unstructured.Unstructured{Object: map[string]any{"spec": content}}
 	policy.SetGroupVersionKind(gvk)
-	policy.SetName(PolicyName(route.GetName()))
+	policy.SetName(PolicyName(KeyOf(route)))
 	policy.SetAnnotations(map[string]string{AnnotationSpecHash: hex.EncodeToString(hash[:])})
 	return policy
 }
@@ -275,8 +275,8 @@ func KeyOfPolicy(obj *unstructured.Unstructured) PolicyKey {
 	return PolicyKey{GroupKind: obj.GroupVersionKind().GroupKind(), Name: obj.GetName()}
 }
 
-// PolicyName is the name of each policy of the route named route. The kind
-// tells two of them apart.
-func PolicyName(route string) string {
-	return route + "-policy"
+// PolicyName is the name of each policy of route, such as
+// orders-access-httproute-policy. No two routes share it.
+func PolicyName(route RouteKey) string {
+	return route.Name + "-" + strings.ToLower(route.Kind) + "-policy"
 }

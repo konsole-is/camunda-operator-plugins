@@ -81,7 +81,7 @@ func TestPrepareOwnedKeepsTheKindOfAnUnstructuredObjectOutsideTheScheme(t *testi
 	u.SetGroupVersionKind(
 		schema.GroupVersionKind{Group: "policies.example.com", Version: "v1alpha1", Kind: "ExamplePolicy"},
 	)
-	u.SetName("orders-access-policy")
+	u.SetName("orders-access-httproute-policy")
 
 	got, err := prepareOwned(ownedRequest(), u, ownedByReference, ownedScheme(t))
 
