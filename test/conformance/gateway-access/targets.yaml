@@ -14,7 +14,8 @@ metadata:
 spec:
   pause: true
   platformConfigRef: platform
-  storageRef: storage
+  storage:
+    search: storage
 ---
 apiVersion: core.camunda.io/v1
 kind: CamundaCluster
@@ -23,7 +24,8 @@ metadata:
 spec:
   pause: true
   platformConfigRef: platform
-  storageRef: storage
+  storage:
+    search: storage
 ---
 apiVersion: core.camunda.io/v1
 kind: CamundaManagementCluster

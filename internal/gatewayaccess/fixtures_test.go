@@ -250,7 +250,10 @@ func planeEndpoints(name string) []v1.Endpoint {
 func newCluster(namespace, name string) *v1.CamundaCluster {
 	return &v1.CamundaCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1.CamundaClusterSpec{PlatformConfigRef: "platform", StorageRef: "storage"},
+		Spec: v1.CamundaClusterSpec{
+			PlatformConfigRef: "platform",
+			Storage:           &v1.ClusterStorage{Search: "storage"},
+		},
 	}
 }
 
