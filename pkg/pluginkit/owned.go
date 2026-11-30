@@ -33,16 +33,30 @@ import (
 	pluginsv1alpha1 "github.com/konsole-is/camunda-operator/api/plugins/v1alpha1"
 )
 
+// ownership is what ties an applied object to its request, beside the
+// registration and request labels.
+type ownership int
+
+const (
+	// ownedByReference is a namespaced object with a controller owner reference.
+	ownedByReference ownership = iota
+	// ownedByLabels is a namespaced object of a kind of Config.OwnsByLabels.
+	ownedByLabels
+	// clusterScoped is an object with the request namespace label.
+	clusterScoped
+)
+
 // prepareOwned returns a copy of obj, ready to apply for req: without its
 // status, and with the registration and request labels added to its own. A
-// namespaced object goes to the namespace of req when it names none, and gets
-// a controller owner reference to req. A cluster-scoped object gets no owner
-// reference, and also gets the request namespace label. A namespaced object in
-// another namespace, and a cluster-scoped object with a namespace, are errors.
+// namespaced object goes to the namespace of req when it names none. Only an
+// object that is ownedByReference gets a controller owner reference to req,
+// and only a clusterScoped one gets the request namespace label. A namespaced
+// object in another namespace, and a cluster-scoped object with a namespace,
+// are errors.
 func prepareOwned(
 	req *pluginsv1alpha1.PluginRequest,
 	obj client.Object,
-	namespaced bool,
+	owned ownership,
 	scheme *runtime.Scheme,
 ) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, scheme)
@@ -67,7 +81,7 @@ func prepareOwned(
 	labels[pluginsv1alpha1.LabelRequest] = req.Name
 	u.SetLabels(labels)
 
-	if !namespaced {
+	if owned == clusterScoped {
 		if u.GetNamespace() != "" {
 			return nil, fmt.Errorf(
 				"%s %q is cluster-scoped and cannot have the namespace %q",
@@ -92,11 +106,53 @@ func prepareOwned(
 		)
 	}
 
+	if owned == ownedByLabels {
+		return u, nil
+	}
+
 	if err := controllerutil.SetControllerReference(req, u, scheme); err != nil {
 		return nil, fmt.Errorf("setting the owner of %s %q: %w", gvk.Kind, u.GetName(), err)
 	}
 
 	return u, nil
+}
+
+// checkNotForeign returns an error when the live object of the kind, the
+// namespace, and the name of obj has a controller other than req, or the
+// request label of another request. It reads with reader. Without an owner
+// reference in obj, the API server does not refuse the apply over such an
+// object.
+func checkNotForeign(
+	ctx context.Context,
+	reader client.Reader,
+	req *pluginsv1alpha1.PluginRequest,
+	obj *unstructured.Unstructured,
+) error {
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(obj.GroupVersionKind())
+	err := reader.Get(ctx, client.ObjectKeyFromObject(obj), live)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("reading %s %q: %w", obj.GetKind(), obj.GetName(), err)
+	}
+
+	if controller := metav1.GetControllerOf(live); controller != nil && controller.UID != req.UID {
+		return fmt.Errorf(
+			"%s %q is controlled by %s %s",
+			obj.GetKind(),
+			obj.GetName(),
+			controller.Kind,
+			controller.Name,
+		)
+	}
+
+	if name := live.GetLabels()[pluginsv1alpha1.LabelRequest]; name != "" && name != req.Name {
+		return fmt.Errorf("%s %q belongs to the request %s", obj.GetKind(), obj.GetName(), name)
+	}
+
+	return nil
 }
 
 // DeleteOwned deletes the object name of the kind of obj in the namespace of

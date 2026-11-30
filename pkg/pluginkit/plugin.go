@@ -44,8 +44,9 @@ type Plugin[P, I any] interface {
 	Reconcile(ctx context.Context, req Request[P, I]) (Result, error)
 	// Delete deletes the resources of a request with the deletion policy
 	// Delete that pluginkit does not delete itself: each resource outside the
-	// cluster, and each cluster-scoped object. pluginkit deletes the Grants of
-	// the request, and the garbage collector deletes the namespaced objects.
+	// cluster, each cluster-scoped object, and each object of a kind of
+	// Config.OwnsByLabels. pluginkit deletes the Grants of the request, and
+	// the garbage collector deletes the other namespaced objects.
 	// The finalizer stays until Delete returns nil, so Delete must succeed for
 	// resources that are already gone. A plugin deletes its cluster-scoped
 	// objects with DeleteClusterScoped, which matches the labels registration,
@@ -98,8 +99,8 @@ type Result struct {
 	// Objects are the Kubernetes objects of the request. pluginkit applies
 	// them with server-side apply, labels them, gives each cluster-scoped one
 	// the request namespace label, and gives each namespaced one an owner
-	// reference to the request. A namespaced object must be in the namespace
-	// of the request.
+	// reference to the request, except a kind of Config.OwnsByLabels. A
+	// namespaced object must be in the namespace of the request.
 	Objects []client.Object
 	// Summary is status.summary. status.summaryTime changes only when the
 	// summary changes.
@@ -154,12 +155,23 @@ type Config struct {
 	// ServiceAccount is the ServiceAccount of the plugin controller.
 	ServiceAccount pluginsv1alpha1.ServiceAccountRef
 	// Owns holds one object of each kind that the plugin returns in
-	// Result.Objects. A kind outside the scheme of the manager is an
-	// *unstructured.Unstructured with its apiVersion and kind set. A change to
-	// an object of a namespaced kind reconciles its request again. A request
-	// with the deletion policy Orphan releases the objects of the namespaced
-	// kinds.
+	// Result.Objects, except the kinds of OwnsByLabels. A kind outside the
+	// scheme of the manager is an *unstructured.Unstructured with its
+	// apiVersion and kind set. A change to an object of a namespaced kind
+	// reconciles its request again. A request with the deletion policy Orphan
+	// releases the objects of the namespaced kinds.
 	Owns []client.Object
+	// OwnsByLabels holds one object of each namespaced kind of Result.Objects
+	// that gets the labels of the request but no owner reference, so that the
+	// garbage collector deletes none of its objects. Use it for an object
+	// that must outlive another object of the request: with foreground
+	// propagation, the garbage collector deletes the objects with an owner
+	// reference in any order. Delete must delete the objects of these kinds,
+	// and so must Orphan unless they stay. A change to an object reconciles
+	// its request again. An object that another owner controls, or that
+	// carries the request label of another request, is a ReconcileError.
+	// Setup refuses a cluster-scoped kind, and a kind that is also in Owns.
+	OwnsByLabels []client.Object
 	// Health checks the plugin, for example its cloud credentials. It sets
 	// Ready of each registration. Nil is always healthy.
 	Health func(context.Context) error

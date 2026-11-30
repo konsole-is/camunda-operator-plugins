@@ -59,7 +59,7 @@ func wantLabels(extra map[string]string) map[string]string {
 func TestPrepareOwnedGivesANamespacedObjectAnOwnerReference(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "data"}}
 
-	got, err := prepareOwned(ownedRequest(), cm, true, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), cm, ownedByReference, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, "team-a", got.GetNamespace())
@@ -81,9 +81,9 @@ func TestPrepareOwnedKeepsTheKindOfAnUnstructuredObjectOutsideTheScheme(t *testi
 	u.SetGroupVersionKind(
 		schema.GroupVersionKind{Group: "policies.example.com", Version: "v1alpha1", Kind: "ExamplePolicy"},
 	)
-	u.SetName("orders-access-policy-0")
+	u.SetName("orders-access-policy")
 
-	got, err := prepareOwned(ownedRequest(), u, true, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), u, ownedByReference, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, "policies.example.com/v1alpha1", got.GetAPIVersion())
@@ -94,10 +94,21 @@ func TestPrepareOwnedKeepsTheKindOfAnUnstructuredObjectOutsideTheScheme(t *testi
 	assert.Equal(t, ownedRequest().UID, got.GetOwnerReferences()[0].UID)
 }
 
+func TestPrepareOwnedGivesAnObjectOwnedByLabelsNoOwnerReference(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "data"}}
+
+	got, err := prepareOwned(ownedRequest(), cm, ownedByLabels, ownedScheme(t))
+
+	require.NoError(t, err)
+	assert.Equal(t, "team-a", got.GetNamespace())
+	assert.Equal(t, wantLabels(nil), got.GetLabels())
+	assert.Empty(t, got.GetOwnerReferences())
+}
+
 func TestPrepareOwnedGivesAClusterScopedObjectTheLabelsOnly(t *testing.T) {
 	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "camunda-team-a-orders"}, Provisioner: "x"}
 
-	got, err := prepareOwned(ownedRequest(), sc, false, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), sc, clusterScoped, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, wantLabels(map[string]string{pluginsv1alpha1.LabelRequestNamespace: "team-a"}), got.GetLabels())
@@ -114,7 +125,7 @@ func TestPrepareOwnedSetsTheRequestNamespaceOverThePluginLabel(t *testing.T) {
 		Provisioner: "x",
 	}
 
-	got, err := prepareOwned(ownedRequest(), sc, false, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), sc, clusterScoped, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, "team-a", got.GetLabels()[pluginsv1alpha1.LabelRequestNamespace])
@@ -123,7 +134,7 @@ func TestPrepareOwnedSetsTheRequestNamespaceOverThePluginLabel(t *testing.T) {
 func TestPrepareOwnedKeepsTheLabelsOfThePlugin(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "data", Labels: map[string]string{"app": "x"}}}
 
-	got, err := prepareOwned(ownedRequest(), cm, true, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), cm, ownedByReference, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, wantLabels(map[string]string{"app": "x"}), got.GetLabels())
@@ -132,7 +143,7 @@ func TestPrepareOwnedKeepsTheLabelsOfThePlugin(t *testing.T) {
 func TestPrepareOwnedKeepsTheNamespaceOfTheRequest(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "team-a"}}
 
-	got, err := prepareOwned(ownedRequest(), cm, true, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), cm, ownedByReference, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.Equal(t, "team-a", got.GetNamespace())
@@ -141,7 +152,7 @@ func TestPrepareOwnedKeepsTheNamespaceOfTheRequest(t *testing.T) {
 func TestPrepareOwnedRefusesAnotherNamespace(t *testing.T) {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "other"}}
 
-	_, err := prepareOwned(ownedRequest(), cm, true, ownedScheme(t))
+	_, err := prepareOwned(ownedRequest(), cm, ownedByReference, ownedScheme(t))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ConfigMap")
@@ -151,7 +162,7 @@ func TestPrepareOwnedRefusesAnotherNamespace(t *testing.T) {
 func TestPrepareOwnedRefusesAClusterScopedObjectWithANamespace(t *testing.T) {
 	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "fast", Namespace: "team-a"}}
 
-	_, err := prepareOwned(ownedRequest(), sc, false, ownedScheme(t))
+	_, err := prepareOwned(ownedRequest(), sc, clusterScoped, ownedScheme(t))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "StorageClass")
@@ -164,7 +175,7 @@ func TestPrepareOwnedDropsTheStatus(t *testing.T) {
 		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 
-	got, err := prepareOwned(ownedRequest(), pvc, true, ownedScheme(t))
+	got, err := prepareOwned(ownedRequest(), pvc, ownedByReference, ownedScheme(t))
 
 	require.NoError(t, err)
 	assert.NotContains(t, got.Object, "status")

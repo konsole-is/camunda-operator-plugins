@@ -90,10 +90,10 @@ func TestPolicies_OnePolicyForEachTemplateAndRoute(t *testing.T) {
 
 	require.Nil(t, refused)
 	require.Len(t, got, 2)
-	assert.Equal(t, "orders-access-policy-0", got[0].GetName())
+	assert.Equal(t, "orders-access-policy", got[0].GetName())
 	assert.Equal(t, examplePolicy, got[0].GroupVersionKind())
 	assert.Empty(t, got[0].GetNamespace(), "pluginkit puts it in the namespace of the request")
-	assert.Empty(t, got[0].GetOwnerReferences(), "pluginkit sets the owner")
+	assert.Empty(t, got[0].GetOwnerReferences(), "pluginkit ties it to the request")
 	spec, _, _ := unstructured.NestedMap(got[0].Object, "spec")
 	assert.Equal(t, map[string]any{
 		"allowed": []any{"10.0.0.0/8"},
@@ -102,7 +102,7 @@ func TestPolicies_OnePolicyForEachTemplateAndRoute(t *testing.T) {
 			"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders-access",
 		}},
 	}, spec)
-	assert.Equal(t, "orders-access-grpc-policy-0", got[1].GetName())
+	assert.Equal(t, "orders-access-grpc-policy", got[1].GetName())
 	targets, _, _ := unstructured.NestedSlice(got[1].Object, "spec", "targetRefs")
 	assert.Equal(t, []any{map[string]any{
 		"group": "gateway.networking.k8s.io", "kind": "GRPCRoute", "name": "orders-access-grpc",
@@ -234,18 +234,77 @@ func TestPolicies_RefusesABadTemplateAlsoWithoutRoutes(t *testing.T) {
 	assert.Equal(t, ReasonPolicyKindNotAllowed, refused.Reason)
 }
 
-func TestPolicies_SecondTemplateGetsItsOwnIndex(t *testing.T) {
-	templates := `[{"apiVersion":"policies.example.com/v1alpha1","kind":"ExamplePolicy","spec":{"mode":"Deny"}},` +
-		`{"apiVersion":"policies.example.com/v1alpha1","kind":"ExamplePolicy","spec":{"mode":"Log"}}]`
+// Two kinds that differ from examplePolicy in the kind, and in the group only.
+var (
+	secondPolicy     = schema.GroupVersionKind{Group: "policies.example.com", Version: "v1alpha1", Kind: "SecondPolicy"}
+	otherGroupPolicy = schema.GroupVersionKind{Group: "other.example.com", Version: "v1alpha1", Kind: "ExamplePolicy"}
+)
+
+// The templates of examplePolicy, secondPolicy, and otherGroupPolicy.
+const (
+	exampleTemplate    = `{"apiVersion":"policies.example.com/v1alpha1","kind":"ExamplePolicy","spec":{"mode":"Deny"}}`
+	secondTemplate     = `{"apiVersion":"policies.example.com/v1alpha1","kind":"SecondPolicy","spec":{"mode":"Log"}}`
+	otherGroupTemplate = `{"apiVersion":"other.example.com/v1alpha1","kind":"ExamplePolicy","spec":{"mode":"Log"}}`
+)
+
+// managementPolicies returns the policies of templates for a management
+// route.
+func managementPolicies(t *testing.T, templates string) []*unstructured.Unstructured {
+	t.Helper()
 	p := templateParams(t, templates, nil)
 	route := ManagementRoute("orders-access", p, testHosts(t), planeEndpoints())
-
-	got, refused := Policies(p, []client.Object{route}, PolicyKinds{examplePolicy: true})
-
+	got, refused := Policies(
+		p,
+		[]client.Object{route},
+		PolicyKinds{examplePolicy: true, secondPolicy: true, otherGroupPolicy: true},
+	)
 	require.Nil(t, refused)
+	return got
+}
+
+func TestPolicies_RefusesTwoTemplatesOfOneKind(t *testing.T) {
+	got := refusalOf(
+		t,
+		"["+exampleTemplate+","+secondTemplate+","+exampleTemplate+"]",
+		nil,
+		PolicyKinds{examplePolicy: true, secondPolicy: true},
+	)
+	assert.Contains(t, got, pluginsv1alpha1.ReasonInvalidParameters+": ")
+	assert.Contains(t, got, "policyTemplates[0]")
+	assert.Contains(t, got, "policyTemplates[2]")
+	assert.Contains(t, got, "ExamplePolicy of policies.example.com")
+}
+
+func TestPolicies_RefusesTwoTemplatesOfOneKindInTwoVersions(t *testing.T) {
+	v1Template := `{"apiVersion":"policies.example.com/v1","kind":"ExamplePolicy","spec":{"mode":"Deny"}}`
+
+	got := refusalOf(t, "["+exampleTemplate+","+v1Template+"]", nil, PolicyKinds{examplePolicy: true})
+
+	assert.Contains(t, got, pluginsv1alpha1.ReasonInvalidParameters+": ")
+	assert.Contains(t, got, "policyTemplates[0]")
+	assert.Contains(t, got, "policyTemplates[1]")
+}
+
+func TestPolicies_KindsThatDifferInTheGroupOnlyAreTwoPolicies(t *testing.T) {
+	got := managementPolicies(t, "["+exampleTemplate+","+otherGroupTemplate+"]")
+
 	require.Len(t, got, 2)
-	assert.Equal(t, "orders-access-policy-0", got[0].GetName())
-	assert.Equal(t, "orders-access-policy-1", got[1].GetName())
-	mode, _, _ := unstructured.NestedString(got[1].Object, "spec", "mode")
-	assert.Equal(t, "Log", mode)
+	assert.Equal(t, "orders-access-policy", got[0].GetName())
+	assert.Equal(t, "orders-access-policy", got[1].GetName())
+	assert.NotEqual(t, KeyOfPolicy(got[0]), KeyOfPolicy(got[1]))
+}
+
+func TestPolicies_TheOrderOfTheTemplatesChangesNoPolicy(t *testing.T) {
+	assert.ElementsMatch(
+		t,
+		managementPolicies(t, "["+exampleTemplate+","+secondTemplate+"]"),
+		managementPolicies(t, "["+secondTemplate+","+exampleTemplate+"]"),
+	)
+}
+
+func TestKeyOfPolicy_TheVersionIsNotPartOfTheKey(t *testing.T) {
+	alpha := policyTargeting(examplePolicy, "a-policy", "a")
+	stable := policyTargeting(examplePolicy.GroupKind().WithVersion("v1"), "a-policy", "a")
+
+	assert.Equal(t, KeyOfPolicy(alpha), KeyOfPolicy(stable))
 }

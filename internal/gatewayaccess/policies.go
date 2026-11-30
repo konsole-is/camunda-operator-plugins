@@ -59,23 +59,28 @@ type PolicyTemplate struct {
 }
 
 // PolicyKey identifies a policy of a request. Two kinds with one name are two
-// policies.
+// policies, and two versions of one kind are one.
 type PolicyKey struct {
-	GVK  schema.GroupVersionKind
-	Name string
+	GroupKind schema.GroupKind
+	Name      string
 }
 
 // Policies returns one policy for each template of p and each route of
 // routes, in the order of the templates and then of the routes. Each policy
-// is PolicyName of its route and its template, and its spec.targetRefs names
-// its route. The policies have no namespace and no labels. When a template
-// breaks a rule, Policies returns no policy and the refusal of the first such
-// template, also when routes is empty: the reason PolicyKindNotAllowed for a
-// kind that kinds does not hold, PolicyKindNotInstalled for a kind that kinds
-// marks as not served, and InvalidParameters for a spec that is not an
-// object, that sets targetRefs, or that names no parameter or one without a
-// value.
+// is PolicyName of its route, and its spec.targetRefs names its route. The
+// policies have no namespace and no labels. When a template breaks a rule,
+// Policies returns no policy and a refusal, also when routes is empty: the
+// reason InvalidParameters for two templates of one API group and kind, also
+// in two versions. Otherwise it is the refusal of the first such template: the
+// reason PolicyKindNotAllowed for a kind that kinds does not hold,
+// PolicyKindNotInstalled for a kind that kinds marks as not served, and
+// InvalidParameters for a spec that is not an object, that sets targetRefs, or
+// that names no parameter or one without a value.
 func Policies(p Params, routes []client.Object, kinds PolicyKinds) ([]*unstructured.Unstructured, *pluginkit.Waiting) {
+	if refused := duplicateKind(p.PolicyTemplates); refused != nil {
+		return nil, refused
+	}
+
 	var policies []*unstructured.Unstructured
 	for i, t := range p.PolicyTemplates {
 		gvk, spec, refused := resolveTemplate(p, i, t, kinds)
@@ -84,10 +89,41 @@ func Policies(p Params, routes []client.Object, kinds PolicyKinds) ([]*unstructu
 		}
 
 		for _, route := range routes {
-			policies = append(policies, policyOf(gvk, spec, i, route))
+			policies = append(policies, policyOf(gvk, spec, route))
 		}
 	}
 	return policies, nil
+}
+
+// duplicateKind returns the refusal of the first template whose API group and
+// kind an earlier template has, or nil. Envoy Gateway attaches one policy of a
+// kind to a route, and the route serves without the others.
+func duplicateKind(templates []PolicyTemplate) *pluginkit.Waiting {
+	first := make(map[schema.GroupKind]int, len(templates))
+	for i, t := range templates {
+		// An apiVersion that does not parse is the refusal of resolveTemplate.
+		gv, err := schema.ParseGroupVersion(t.APIVersion)
+		if err != nil {
+			continue
+		}
+
+		kind := gv.WithKind(t.Kind).GroupKind()
+		if j, found := first[kind]; found {
+			return &pluginkit.Waiting{
+				Reason: pluginsv1alpha1.ReasonInvalidParameters,
+				Message: fmt.Sprintf(
+					"%[1]s[%[2]d] and %[1]s[%[3]d] both have the kind %[4]s of %[5]s: put them in one template",
+					parameterPolicyTemplates,
+					j,
+					i,
+					kind.Kind,
+					kind.Group,
+				),
+			}
+		}
+		first[kind] = i
+	}
+	return nil
 }
 
 // resolveTemplate returns the kind of the template at index i of p and its
@@ -214,9 +250,8 @@ func resolveReference(s, path string, values map[string]any) (any, error) {
 	return runtime.DeepCopyJSONValue(value), nil
 }
 
-// policyOf returns the policy of the template at index i for route, with the
-// kind gvk and a copy of spec.
-func policyOf(gvk schema.GroupVersionKind, spec map[string]any, i int, route client.Object) *unstructured.Unstructured {
+// policyOf returns the policy of the kind gvk for route, with a copy of spec.
+func policyOf(gvk schema.GroupVersionKind, spec map[string]any, route client.Object) *unstructured.Unstructured {
 	content := runtime.DeepCopyJSON(spec)
 	content["targetRefs"] = []any{map[string]any{
 		"group": gatewayv1.GroupName,
@@ -230,18 +265,18 @@ func policyOf(gvk schema.GroupVersionKind, spec map[string]any, i int, route cli
 
 	policy := &unstructured.Unstructured{Object: map[string]any{"spec": content}}
 	policy.SetGroupVersionKind(gvk)
-	policy.SetName(PolicyName(route.GetName(), i))
+	policy.SetName(PolicyName(route.GetName()))
 	policy.SetAnnotations(map[string]string{AnnotationSpecHash: hex.EncodeToString(hash[:])})
 	return policy
 }
 
 // KeyOfPolicy returns the key of a policy. obj needs its apiVersion and kind.
 func KeyOfPolicy(obj *unstructured.Unstructured) PolicyKey {
-	return PolicyKey{GVK: obj.GroupVersionKind(), Name: obj.GetName()}
+	return PolicyKey{GroupKind: obj.GroupVersionKind().GroupKind(), Name: obj.GetName()}
 }
 
-// PolicyName is the name of the policy of the template at index for the
-// route named route.
-func PolicyName(route string, index int) string {
-	return route + "-policy-" + strconv.Itoa(index)
+// PolicyName is the name of each policy of the route named route. The kind
+// tells two of them apart.
+func PolicyName(route string) string {
+	return route + "-policy"
 }

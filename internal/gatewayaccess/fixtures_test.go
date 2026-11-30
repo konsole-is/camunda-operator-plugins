@@ -37,6 +37,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
@@ -340,6 +341,13 @@ func examplePolicyTemplate() gatewayaccess.PolicyTemplate {
 	}
 }
 
+// secondPolicyTemplate is examplePolicyTemplate with the kind SecondPolicy.
+func secondPolicyTemplate() gatewayaccess.PolicyTemplate {
+	t := examplePolicyTemplate()
+	t.Kind = secondPolicyKind.Kind
+	return t
+}
+
 // policyRequest returns accessRequest for the cluster orders, with the
 // policy templates of p and the parameter allowedCIDRs set to allowed.
 func policyRequest(namespace, name string, p gatewayaccess.Params, allowed ...string) *pluginsv1alpha1.PluginRequest {
@@ -348,10 +356,19 @@ func policyRequest(namespace, name string, p gatewayaccess.Params, allowed ...st
 	return request
 }
 
-// policiesOf lists the ExamplePolicies with the labels of request.
+// policiesOf returns the ExamplePolicies of request.
 func policiesOf(g Gomega, request *pluginsv1alpha1.PluginRequest) []unstructured.Unstructured {
+	return policiesOfKind(g, request, examplePolicyKind)
+}
+
+// policiesOfKind returns the policies of kind with the labels of request.
+func policiesOfKind(
+	g Gomega,
+	request *pluginsv1alpha1.PluginRequest,
+	kind schema.GroupVersionKind,
+) []unstructured.Unstructured {
 	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(examplePolicyKind.GroupVersion().WithKind(examplePolicyKind.Kind + "List"))
+	list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
 	g.Expect(mgr.GetAPIReader().List(ctx, list,
 		client.InNamespace(request.Namespace),
 		client.MatchingLabels{

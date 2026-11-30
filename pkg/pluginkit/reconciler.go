@@ -35,11 +35,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -69,15 +71,19 @@ const kindGrant = "Grant"
 
 // reconciler serves the PluginRequests of the registrations of one plugin.
 type reconciler[P, I any] struct {
-	client         client.Client
-	reader         client.Reader
-	scheme         *runtime.Scheme
-	events         events.EventRecorder
-	cfg            Config
-	plugin         Plugin[P, I]
-	publisher      *Publisher
-	registrations  map[string]*pluginsv1alpha1.PluginRegistration
+	client        client.Client
+	reader        client.Reader
+	scheme        *runtime.Scheme
+	events        events.EventRecorder
+	cfg           Config
+	plugin        Plugin[P, I]
+	publisher     *Publisher
+	registrations map[string]*pluginsv1alpha1.PluginRegistration
+	// namespacedOwns are the namespaced kinds whose owner references Orphan
+	// removes.
 	namespacedOwns []client.Object
+	// labelKinds are the kinds of Config.OwnsByLabels.
+	labelKinds map[schema.GroupKind]bool
 }
 
 // Reconcile serves one PluginRequest and writes its status once, at the end.
@@ -239,7 +245,7 @@ func (r *reconciler[P, I]) serve(
 		return ctrl.Result{}, err
 	}
 
-	comp, err := r.outputs(request, res.Objects, grants)
+	comp, err := r.outputs(ctx, request, res.Objects, grants)
 	if err != nil {
 		stage(request, v1.ConditionReady, ReasonReconcileError, err.Error())
 		return ctrl.Result{}, err
@@ -414,8 +420,10 @@ func checkOutputs(registration *pluginsv1alpha1.PluginRegistration, outputs map[
 }
 
 // outputs returns the component that applies the objects and the grants of
-// request, with the condition OutputsReady.
+// request, with the condition OutputsReady. An object of Config.OwnsByLabels
+// that belongs to another owner or request is an error.
 func (r *reconciler[P, I]) outputs(
+	ctx context.Context,
 	request *pluginsv1alpha1.PluginRequest,
 	objects []client.Object,
 	grants []*pluginsv1alpha1.Grant,
@@ -431,28 +439,55 @@ func (r *reconciler[P, I]) outputs(
 	}
 
 	for _, obj := range all {
-		namespaced, err := r.client.IsObjectNamespaced(obj)
+		owned, err := r.ownershipOf(obj)
 		if err != nil {
-			return nil, fmt.Errorf("finding the scope of %T %q: %w", obj, obj.GetName(), err)
+			return nil, err
 		}
 
-		u, err := prepareOwned(request, obj, namespaced, r.scheme)
+		u, err := prepareOwned(request, obj, owned, r.scheme)
 		if err != nil {
 			return nil, err
 		}
 
 		rb := static.NewBuilder(u)
-		if !namespaced {
+		var opts []component.ResourceOption
+		switch owned {
+		case clusterScoped:
 			rb = rb.MarkClusterScoped()
+		case ownedByLabels:
+			if err := checkNotForeign(ctx, r.reader, request, u); err != nil {
+				return nil, err
+			}
+			opts = append(opts, component.Unowned())
 		}
 		resource, err := rb.Build()
 		if err != nil {
 			return nil, fmt.Errorf("building the resource %s %q: %w", u.GetKind(), u.GetName(), err)
 		}
-		b = b.WithResource(resource)
+		b = b.WithResource(resource, opts...)
 	}
 
 	return b.Build()
+}
+
+// ownershipOf returns the ownership of obj, an object to apply.
+func (r *reconciler[P, I]) ownershipOf(obj client.Object) (ownership, error) {
+	namespaced, err := r.client.IsObjectNamespaced(obj)
+	if err != nil {
+		return 0, fmt.Errorf("finding the scope of %T %q: %w", obj, obj.GetName(), err)
+	}
+	if !namespaced {
+		return clusterScoped, nil
+	}
+
+	gvk, err := apiutil.GVKForObject(obj, r.scheme)
+	if err != nil {
+		return 0, fmt.Errorf("finding the kind of %T %q: %w", obj, obj.GetName(), err)
+	}
+	if r.labelKinds[gvk.GroupKind()] {
+		return ownedByLabels, nil
+	}
+	return ownedByReference, nil
 }
 
 // stageGrants deletes each Grant of request that is not in wanted, and adds

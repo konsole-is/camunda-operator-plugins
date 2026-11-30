@@ -54,6 +54,7 @@ var (
 	plugin  *testPlugin
 	drift   = &driftPlugin{values: map[string]string{}}
 	inputs  = &inputPlugin{}
+	labeled = &labelsPlugin{}
 	health  = &healthKnob{firstDelay: 2 * time.Second}
 	logs    = &syncBuffer{}
 )
@@ -123,6 +124,14 @@ var _ = BeforeSuite(func() {
 		Registrations:  []pluginsv1alpha1.PluginRegistration{inputRegistration()},
 		ServiceAccount: pluginsv1alpha1.ServiceAccountRef{Namespace: "plugins", Name: "input-plugin"},
 	}, inputs)).To(Succeed())
+
+	Expect(pluginkit.Setup(mgr, pluginkit.Config{
+		Name:           "labels-plugin",
+		Version:        "1.2.3",
+		Registrations:  []pluginsv1alpha1.PluginRegistration{labelsRegistration()},
+		ServiceAccount: pluginsv1alpha1.ServiceAccountRef{Namespace: "plugins", Name: "labels-plugin"},
+		OwnsByLabels:   []client.Object{&corev1.ConfigMap{}},
+	}, labeled)).To(Succeed())
 
 	go func() {
 		defer GinkgoRecover()

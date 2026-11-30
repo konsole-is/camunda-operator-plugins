@@ -53,7 +53,8 @@ var (
 	k8s        client.Client
 	// refuse holds the names of the routes that the fake Gateway refuses.
 	refuse sync.Map
-	// policyVerdicts holds the verdict of the fake Gateway for a policy name.
+	// policyVerdicts holds the verdict of the fake Gateway for a policy, as
+	// <kind> <name>.
 	policyVerdicts sync.Map
 )
 
@@ -94,11 +95,13 @@ var _ = BeforeSuite(func() {
 		ServiceAccount:          serviceAccount,
 		ReportCertificateExpiry: true,
 		Resync:                  2 * time.Second,
-		PolicyKinds:             []schema.GroupVersionKind{examplePolicyKind, missingPolicyKind},
+		PolicyKinds:             []schema.GroupVersionKind{examplePolicyKind, secondPolicyKind, missingPolicyKind},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(startFakeGateway(mgr, &refuse)).To(Succeed())
-	Expect(startFakePolicyController(mgr, &policyVerdicts)).To(Succeed())
+	for _, kind := range []schema.GroupVersionKind{examplePolicyKind, secondPolicyKind} {
+		Expect(startFakePolicyController(mgr, kind, &policyVerdicts)).To(Succeed())
+	}
 
 	k8s, err = client.New(restConfig, client.Options{Scheme: mgr.GetScheme()})
 	Expect(err).NotTo(HaveOccurred())

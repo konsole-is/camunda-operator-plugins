@@ -18,6 +18,7 @@ package gatewayaccess_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -38,34 +39,41 @@ var examplePolicyKind = schema.GroupVersionKind{
 	Kind:    "ExamplePolicy",
 }
 
-// The verdicts of the fake policy controller for a policy name.
+// secondPolicyKind is the kind of testdata/crds/secondpolicies.yaml.
+var secondPolicyKind = schema.GroupVersionKind{
+	Group:   "policies.example.com",
+	Version: "v1alpha1",
+	Kind:    "SecondPolicy",
+}
+
+// The verdicts of the fake policy controller for a policy.
 const (
 	verdictRefuse = "refuse"
 	verdictIgnore = "ignore"
 )
 
 // startFakePolicyController adds to mgr a controller that stands in for the
-// policy controller of the fake Gateway. For each ExamplePolicy it writes one
+// policy controller of the fake Gateway. For each policy of kind it writes one
 // status.ancestors entry for the Gateway gateway-system/public with
 // Accepted=True for the generation of the policy, or Accepted=False with the
-// reason Invalid when verdicts holds verdictRefuse for the name of the
+// reason Invalid when verdicts holds verdictRefuse for <kind> <name> of the
 // policy. It writes nothing for verdictIgnore.
-func startFakePolicyController(mgr ctrl.Manager, verdicts *sync.Map) error {
+func startFakePolicyController(mgr ctrl.Manager, kind schema.GroupVersionKind, verdicts *sync.Map) error {
 	c := mgr.GetClient()
-	kind := &unstructured.Unstructured{}
-	kind.SetGroupVersionKind(examplePolicyKind)
+	watched := &unstructured.Unstructured{}
+	watched.SetGroupVersionKind(kind)
 
 	return ctrl.NewControllerManagedBy(mgr).
-		Named("fake-gateway-examplepolicy").
-		For(kind).
+		Named("fake-gateway-" + strings.ToLower(kind.Kind)).
+		For(watched).
 		Complete(reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 			policy := &unstructured.Unstructured{}
-			policy.SetGroupVersionKind(examplePolicyKind)
+			policy.SetGroupVersionKind(kind)
 			if err := c.Get(ctx, req.NamespacedName, policy); err != nil {
 				return reconcile.Result{}, client.IgnoreNotFound(err)
 			}
 
-			verdict, _ := verdicts.Load(policy.GetName())
+			verdict, _ := verdicts.Load(kind.Kind + " " + policy.GetName())
 			if verdict == verdictIgnore {
 				return reconcile.Result{}, nil
 			}
