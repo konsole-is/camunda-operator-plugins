@@ -15,7 +15,7 @@ type Plugin[P, I any] interface {
 ```
 
 - `Reconcile` brings the resources of a request to their desired state. It returns a `Result`: the outputs, the Kubernetes objects to apply, and the status fields. pluginkit calls it only for a request whose parameters pass the schema of the registration, and whose required inputs have a value.
-- `Delete` deletes what pluginkit does not delete itself: each resource outside the cluster, and each cluster-scoped object. It must succeed when the resources are already gone. Two requests in two namespaces can have the same name. A plugin deletes its cluster-scoped objects with `pluginkit.DeleteClusterScoped`, which matches all three labels: `plugins.camunda.io/registration`, `plugins.camunda.io/request`, and `plugins.camunda.io/request-namespace`. A `Delete` that cannot finish in one call, such as the delete of a large bucket, returns `pluginkit.Deleting` (see [Deletion](#deletion)).
+- `Delete` deletes what pluginkit does not delete itself: each resource outside the cluster, each cluster-scoped object, and each object of a kind of `OwnsByLabels`. It must succeed when the resources are already gone. Two requests in two namespaces can have the same name. A plugin deletes its cluster-scoped objects with `pluginkit.DeleteClusterScoped`, which matches all three labels: `plugins.camunda.io/registration`, `plugins.camunda.io/request`, and `plugins.camunda.io/request-namespace`. A `Delete` that cannot finish in one call, such as the delete of a large bucket, returns `pluginkit.Deleting` (see [Deletion](#deletion)).
 - `Orphan` releases the resources of a request with the deletion policy `Orphan`, for example the tags that tie a cloud resource to the request.
 
 `Request.Object` is a copy of the `PluginRequest`. `Request.Log` is a logger with the key `request`, whose value holds the `name` and the `namespace` of the request. pluginkit writes one line with this key each time the status or the reason of `Ready` of the request changes. Call `Request.Event` once for each external action, such as the create of a bucket.
@@ -25,7 +25,7 @@ The fields of `Result`:
 | Field | What pluginkit does with it |
 | --- | --- |
 | `Outputs` | Writes them to `status.outputs`. Each key must be an output of the registration. Another key is an error. |
-| `Objects` | Applies them with server-side apply, and adds the labels `plugins.camunda.io/registration` and `plugins.camunda.io/request`. A namespaced object gets an owner reference to the request and must be in the namespace of the request. A cluster-scoped object gets no owner reference. It also gets the label `plugins.camunda.io/request-namespace` with the namespace of the request. |
+| `Objects` | Applies them with server-side apply, and adds the labels `plugins.camunda.io/registration` and `plugins.camunda.io/request`. A namespaced object gets an owner reference to the request, except a kind of `OwnsByLabels`, and must be in the namespace of the request. A cluster-scoped object gets no owner reference. It also gets the label `plugins.camunda.io/request-namespace` with the namespace of the request. |
 | `Pending` | A `*pluginkit.Waiting` with a `Reason` and a `Message`. When set, the outputs are not ready. `OutputsReady` and `Ready` are `False` with its reason, and the outputs of the last reconcile stay. pluginkit applies no object and no Grant, and keeps the Grants that exist. It still writes `Summary`, `Links`, `PodSelector`, and `Resources`. Set `RequeueAfter` too, to look again. |
 | `NotReady` | A `*pluginkit.Waiting`. When set, `Ready` is `False` with its reason. `OutputsReady` comes from the applied objects. |
 | `Summary`, `Links`, `PodSelector`, `Resources` | Writes them to the status fields of the same name. `status.summaryTime` changes only when the summary changes. pluginkit adds a row to `status.resources` for each Grant of the request, so `Resources` does not need them. |
@@ -46,7 +46,9 @@ err := pluginkit.Setup(mgr, pluginkit.Config{
 }, plugin)
 ```
 
-`Owns` holds one object of each kind that `Result.Objects` returns, namespaced and cluster-scoped. A change to an object of a namespaced kind starts a reconcile of its request. pluginkit does not watch a cluster-scoped kind of `Owns`. To wait for one, add a `Watch` or return `RequeueAfter`. `Health` checks the plugin, for example its cloud credentials. A nil `Health` is always healthy.
+`Owns` holds one object of each kind that `Result.Objects` returns, namespaced and cluster-scoped, except the kinds of `OwnsByLabels`. A change to an object of a namespaced kind starts a reconcile of its request. pluginkit does not watch a cluster-scoped kind of `Owns`. To wait for one, add a `Watch` or return `RequeueAfter`. `Health` checks the plugin, for example its cloud credentials. A nil `Health` is always healthy.
+
+`OwnsByLabels` holds one object of each namespaced kind whose objects get no owner reference. Use it for an object that must outlive another object of its request: with foreground propagation, the garbage collector deletes the objects with an owner reference in any order. A change to such an object starts a reconcile of the request that its label `plugins.camunda.io/request` names. pluginkit creates these objects before it applies the others, and it never takes over an object. An object of the name that has an owner reference to another owner, the request label of another request, or that pluginkit did not write for a request, stays as it is. Then `OutputsReady` and `Ready` are `False` with reason `ReconcileError`. pluginkit deletes no object of these kinds. `Delete` must delete them, by the labels `plugins.camunda.io/registration` and `plugins.camunda.io/request`. `Orphan` must do the same, unless the objects stay. `Setup` refuses a cluster-scoped kind, and a kind that is also in `Owns`.
 
 `Resync` reconciles each request again after this time, so that the plugin finds and repairs a change outside the cluster that no watch reports. Zero turns the resync off. [Resync](#resync) tells more.
 
@@ -161,8 +163,8 @@ When another writer changed the request after the read, the status write fails w
 
 When a request is deleted, pluginkit calls `Delete` or `Orphan`, by `spec.deletionPolicy`. It decodes the parameters without the schema check, so a changed schema does not block the delete. When the template parameters render, the plugin gets the same values as in `Reconcile`. When the parameters do not decode into `P`, the plugin cannot apply the policy: the finalizer stays, and `Ready` is `False` with reason `InvalidParameters`. Correct `spec.parameters`, and the delete continues.
 
-- `Delete`: pluginkit deletes each Grant with the label `plugins.camunda.io/request: <request>` in the namespace of the request. It does not rely on the owner reference, because a user can remove it. The garbage collector deletes the namespaced objects. A plugin that must delete a namespaced object itself, for example because its tests run on envtest, which has no garbage collector, calls `pluginkit.DeleteOwned`. It deletes the object of a name only when the object carries the labels `plugins.camunda.io/registration` and `plugins.camunda.io/request` of the request and an owner reference to its UID, so it keeps an object that an `Orphan` released, also for a later request of the same name.
-- `Orphan`: pluginkit removes the owner references to the request from the Grants and from the namespaced objects of `Owns`. They keep their labels. A cluster-scoped object has no owner reference, so it stays as it is.
+- `Delete`: pluginkit deletes each Grant with the label `plugins.camunda.io/request: <request>` in the namespace of the request. It does not rely on the owner reference, because a user can remove it. The garbage collector deletes the namespaced objects, except the kinds of `OwnsByLabels`. A plugin that must delete a namespaced object itself, for example because its tests run on envtest, which has no garbage collector, calls `pluginkit.DeleteOwned`. It deletes the object of a name only when the object carries the labels `plugins.camunda.io/registration` and `plugins.camunda.io/request` of the request and an owner reference to its UID, so it keeps an object that an `Orphan` released, also for a later request of the same name.
+- `Orphan`: pluginkit removes the owner references to the request from the Grants and from the namespaced objects of `Owns`. They keep their labels. A cluster-scoped object and an object of `OwnsByLabels` have no owner reference, so they stay as they are.
 
 `pluginkit.DeleteClusterScoped(ctx, reader, writer, request, list)` lists the objects of one kind from the API server by the three labels of the request, deletes them, and returns the deleted objects, so the plugin records one event for each. It returns an error while one of them still exists, for example while a finalizer holds it, so the finalizer of the request stays.
 
@@ -178,7 +180,7 @@ pluginkit uses the reasons of the api module, and adds these reasons of its own:
 | --- | --- | --- |
 | `InvalidParameters` | `OutputsReady`, `Ready` | The parameters do not pass the schema or its rules, or a template parameter does not render. The message names the field or the rule. |
 | `MissingInput` | `OutputsReady`, `Ready` | A required input of the registration has no value. The message names each such input. |
-| `ReconcileError` | `Ready` | `Reconcile` returned an error, or an output key that the registration does not declare. |
+| `ReconcileError` | `Ready` | `Reconcile` returned an error or an output key that the registration does not declare. Also on `OutputsReady`: pluginkit cannot create an object of a kind of `OwnsByLabels`, or the object belongs to another owner or request. |
 | `GrantTemplateInvalid` | `Ready` | A grant template does not render for the request. |
 | `DeleteFailed` | `Ready` | `Delete` or `Orphan` returned an error. The finalizer stays. |
 | `Deleting` | `Ready` | `Delete` or `Orphan` returned `pluginkit.Deleting`: the pass is not done yet, and pluginkit calls the method again. The message comes from the plugin. The finalizer stays. |
@@ -215,6 +217,7 @@ The controller needs this RBAC, as `charts/gateway-access/templates/rbac.yaml` s
 | `grants` | `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` |
 | `events.k8s.io` `events` | `create`, `patch` |
 | each kind of `Owns` | `get`, `list`, `watch`, `create`, `update`, `patch` |
+| each kind of `OwnsByLabels` | `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` |
 | each kind of `Watches` | `list`, `watch`, and each other verb that the plugin uses on the kind |
 | `coordination.k8s.io` `leases`, in the release namespace only | `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` |
 

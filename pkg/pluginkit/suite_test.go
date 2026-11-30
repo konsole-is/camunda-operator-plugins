@@ -54,8 +54,11 @@ var (
 	plugin  *testPlugin
 	drift   = &driftPlugin{values: map[string]string{}}
 	inputs  = &inputPlugin{}
-	health  = &healthKnob{firstDelay: 2 * time.Second}
-	logs    = &syncBuffer{}
+	labeled = &labelsPlugin{}
+	// labeledWrites holds the hooks before the writes of the manager.
+	labeledWrites = &writeHooks{}
+	health        = &healthKnob{firstDelay: 2 * time.Second}
+	logs          = &syncBuffer{}
 )
 
 func TestPluginkit(t *testing.T) {
@@ -90,6 +93,7 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
 		Logger:                 logger,
+		NewClient:              labeledWrites.newClient,
 		HealthProbeBindAddress: "0",
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 	})
@@ -123,6 +127,14 @@ var _ = BeforeSuite(func() {
 		Registrations:  []pluginsv1alpha1.PluginRegistration{inputRegistration()},
 		ServiceAccount: pluginsv1alpha1.ServiceAccountRef{Namespace: "plugins", Name: "input-plugin"},
 	}, inputs)).To(Succeed())
+
+	Expect(pluginkit.Setup(mgr, pluginkit.Config{
+		Name:           "labels-plugin",
+		Version:        "1.2.3",
+		Registrations:  []pluginsv1alpha1.PluginRegistration{labelsRegistration()},
+		ServiceAccount: pluginsv1alpha1.ServiceAccountRef{Namespace: "plugins", Name: "labels-plugin"},
+		OwnsByLabels:   []client.Object{&corev1.ConfigMap{}},
+	}, labeled)).To(Succeed())
 
 	go func() {
 		defer GinkgoRecover()

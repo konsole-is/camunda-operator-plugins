@@ -20,7 +20,7 @@ A route counts as accepted only when the controller of the GatewayClass of that 
 
 When an endpoint leaves `status.endpoints`, or the Optimize is deleted, the plugin deletes the route at the next reconcile.
 
-For each item of `policyTemplates` and each route, the plugin also writes one policy `<route>-policy-<n>` in the namespace of the claim, where `<n>` is the index of the template. See [Route policies](#route-policies). The plugin applies the policies before the routes, and deletes them after the routes.
+For each item of `policyTemplates` and each route, the plugin also writes one policy of the kind of the template in the namespace of the claim. Its name is `<route>-httproute-policy` for an `HTTPRoute`, and `<route>-grpcroute-policy` for a `GRPCRoute`. See [Route policies](#route-policies). The plugin applies the policies before the routes, and deletes them after the routes.
 
 The plugin also writes:
 
@@ -174,16 +174,19 @@ spec:
             value: "198.51.100.0/24"
 ```
 
-The claim stores the names of its choices, such as `[office, vpn]`, and the request gets their values. For a claim `orders` with the request `orders-access`, the plugin writes the `SecurityPolicy` objects `orders-access-policy-0` for the `HTTPRoute` and `orders-access-grpc-policy-0` for the `GRPCRoute`. Each is in the namespace of the claim, and has `clientCIDRs` set to the networks of the claim.
+The claim stores the names of its choices, such as `[office, vpn]`, and the request gets their values. For a claim `orders` with the request `orders-access`, the plugin writes the `SecurityPolicy` objects `orders-access-httproute-policy` for the `HTTPRoute` and `orders-access-grpc-grpcroute-policy` for the `GRPCRoute`. Each is in the namespace of the claim, and has `clientCIDRs` set to the networks of the claim.
 
 The rules of a template:
 
+- Each kind can have one template only, in any version. Envoy Gateway attaches one policy of a kind to a route, and the route serves without the others. Put every setting of a kind in its one template. The order of the templates has no effect.
 - A string of the `spec` that is exactly `{<parameter>}` takes the value of that parameter of the request, of any type. A string with other text, such as `zone-{allowedCIDRs}`, stays as it is. The parameter must have a value, and it cannot be `policyTemplates` or `routeFilters`.
 - The plugin sets `spec.targetRefs` to the route, so the template must not set it. The kind must take a route in `spec.targetRefs` and report `status.ancestors`. `AuthorizationPolicy` of Istio and `GCPBackendPolicy` of GKE do not take a route, so they do not work.
 - The kind must be in `policyKinds`. A CRD that you install after the controller started is used after a restart of the controller.
-- Before you remove a kind from `policyKinds`, remove its templates and wait until its policies are gone. Without the kind, the plugin cannot delete these policies, and they stay on the routes.
+- Before you remove a kind from `policyKinds`, remove its templates and wait until its policies are gone. Without the kind, the plugin cannot delete these policies. They stay on the routes, and they stay in the namespace when the claim is deleted.
 
 A policy counts as accepted when the controller of the GatewayClass reports `Accepted=True` in `status.ancestors`, for the Gateway or for the route, for its current generation. Until then, the request is not `Ready`. When that controller refuses a policy, the routes stay, and `Ready` gives the reason and the message of the controller. When the plugin or the API server refuses a template, the plugin writes no new route and changes no route that is there.
+
+When a policy brings a type of filter that its listener does not have yet, Envoy replaces the listener. For up to about 60 seconds, the default drain time of Envoy Gateway, a connection that was open before can still send one request without the policy. A policy that you write by hand behaves the same. To prevent this, keep one policy of each filter type in use on the Gateway at all times.
 
 ## Outputs
 
@@ -206,7 +209,9 @@ The plugin writes no grants.
 
 The registrations offer the deletion policies `Delete` and `Orphan`. Both delete every route of the request when a claim is deleted, because a route sends traffic to Services that go with the cluster. The routes belong to the request and go with it. `Orphan` keeps no route. The registrations offer `Orphan` so that a claim can keep the resources of its other plugins. A route to a Service that is gone never stays.
 
-The policies go after their routes: the policy of a deleted route at the next reconcile after the route is gone, and every policy of a deleted request after every route of the request is gone. When the parameters no longer have a template, its policies go at once. When a template changes its kind or its index, the old policy of a route stays until the new one is applied. A delete of the request with foreground propagation lets the garbage collector delete the routes and the policies at the same time.
+The policies go after their routes: the policy of a deleted route at the next reconcile after the route is gone, and every policy of a deleted request after every route of the request is gone, also with foreground propagation. When you delete the whole namespace, Kubernetes deletes the routes and the policies in any order.
+
+When `policyTemplates` becomes empty, the policies go at once. When it drops a kind and has others, the policy of that kind stays on a route until the controller of the GatewayClass accepts every other policy of the route. So when a template changes its kind and that controller refuses the new policy, the old one stays in force. A template that changes only its `spec` or the version of its `apiVersion` keeps its policy, and the plugin changes that policy in place.
 
 ## Troubleshooting
 
@@ -219,9 +224,9 @@ The policies go after their routes: the policy of a deleted route at the next re
 | `InvalidParameters` | `OutputsReady` and `Ready` of the request | The parameters do not pass the schema, a pattern gives a host that is not a DNS name, or a policy template breaks a rule of [Route policies](#route-policies). The message names the parameter, the host, or the field of the template. Correct the pattern in the registration or the environment. For a label that is too long, put `{name}` and `{namespace}` in two labels, as in `{name}.{namespace}.example.com`, or use a shorter claim name. |
 | `PolicyKindNotAllowed` | `OutputsReady` and `Ready` of the request | A policy template has a kind that `policyKinds` does not list. Add the kind to `policyKinds`, or correct the template. |
 | `PolicyKindNotInstalled` | `OutputsReady` and `Ready` of the request | The cluster did not serve the kind of a policy template when the controller started. Install the CRD of the kind, then restart the controller. |
-| `Invalid` and the other policy reasons | `Ready` of the request | The controller of the GatewayClass refused a policy. The message names the policy and gives the message of that controller. Correct the template or the parameter that it names. |
+| `Invalid` and the other policy reasons | `Ready` of the request | The controller of the GatewayClass refused a policy. The message names the policy and gives the message of that controller. Correct the template or the parameter that it names. For `Conflicted`, remove the other policy of that kind from the route. |
 | `UnsupportedTarget` | `OutputsReady` and `Ready` of the request | The target kind is not `CamundaCluster` or `CamundaManagementCluster`. |
-| `ReconcileError` | `Ready` of the request | The message gives the error, for example a read of the target, of the Gateway, or of its GatewayClass, or a list of the routes or the policies that failed. pluginkit tries again. |
+| `ReconcileError` | `Ready` of the request, and `OutputsReady` for a refused policy | The message gives the error, for example a read of the target, of the Gateway, or of its GatewayClass, a list of the routes or the policies that failed, or a policy of that name that the plugin did not create or that has another owner. Delete or rename such a policy. pluginkit tries again. |
 | `DeleteFailed` | `Ready` of a deleted request | The plugin could not delete a route or a policy of the request. The message gives the error. The finalizer stays, and pluginkit tries again. |
 
 A summary item `Certificate expires` with the value `unknown: <cause>` means that the plugin could not read the certificate. The request is still `Ready`. Usual causes:

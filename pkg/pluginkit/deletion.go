@@ -154,8 +154,8 @@ func (r *reconciler[P, I]) deleteGrants(ctx context.Context, request *pluginsv1a
 }
 
 // orphan removes the owner references to request from its Grants and from the
-// objects of the namespaced kinds of Config.Owns, also from an object that lost
-// its labels. They keep their labels.
+// objects of the namespaced kinds of Config.Owns and of Config.OwnsByLabels,
+// also from an object that lost its labels. They keep their labels.
 func (r *reconciler[P, I]) orphan(ctx context.Context, request *pluginsv1alpha1.PluginRequest) error {
 	kinds := append([]client.Object{&pluginsv1alpha1.Grant{}}, r.namespacedOwns...)
 

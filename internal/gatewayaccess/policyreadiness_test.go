@@ -28,7 +28,7 @@ import (
 )
 
 // desiredPolicies returns the policies of allowlistTemplate for the two
-// cluster routes: orders-access-policy-0 and orders-access-grpc-policy-0.
+// cluster routes: orders-access-httproute-policy and orders-access-grpc-grpcroute-policy.
 func desiredPolicies(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
 	p := templateParams(t, allowlistTemplate, map[string]any{"allowedCIDRs": []any{"10.0.0.0/8"}})
@@ -127,7 +127,7 @@ func TestPolicyWaiting_RejectedPolicyGivesTheReasonOfTheController(t *testing.T)
 	assert.Equal(t, 1, accepted)
 	require.NotNil(t, waiting)
 	assert.Equal(t, "Invalid", waiting.Reason)
-	assert.Equal(t, "ExamplePolicy orders-access-policy-0: the CIDR 10.0.0.0/33 is not valid", waiting.Message)
+	assert.Equal(t, "ExamplePolicy orders-access-httproute-policy: the CIDR 10.0.0.0/33 is not valid", waiting.Message)
 }
 
 // onlyFirstWaiting returns the waiting of desired when only desired[0] has
@@ -154,7 +154,7 @@ func TestPolicyWaiting_MissingPolicyIsPending(t *testing.T) {
 	assert.Equal(t, "Pending", reason)
 	assert.Equal(
 		t,
-		"ExamplePolicy orders-access-policy-0 waits for the controller example.com/gateway to accept it",
+		"ExamplePolicy orders-access-httproute-policy waits for the controller example.com/gateway to accept it",
 		message,
 	)
 }
@@ -163,7 +163,7 @@ func TestPolicyWaiting_PolicyWithoutAReportIsPending(t *testing.T) {
 	desired := desiredPolicies(t)
 	_, reason, message := onlyFirstWaiting(t, desired, livePolicy(t, desired[0], 1))
 	assert.Equal(t, "Pending", reason)
-	assert.Contains(t, message, "orders-access-policy-0")
+	assert.Contains(t, message, "orders-access-httproute-policy")
 }
 
 func TestPolicyWaiting_StatusOfAnOlderGenerationIsPending(t *testing.T) {
@@ -211,7 +211,11 @@ func TestPolicyWaiting_LiveCopyWithAnotherSpecIsPending(t *testing.T) {
 	_, reason, message := onlyFirstWaiting(t, desired, changed)
 
 	assert.Equal(t, "Pending", reason)
-	assert.Equal(t, "ExamplePolicy orders-access-policy-0 differs from the policy that the plugin applies", message)
+	assert.Equal(
+		t,
+		"ExamplePolicy orders-access-httproute-policy differs from the policy that the plugin applies",
+		message,
+	)
 }
 
 func TestPolicyWaiting_LiveCopyWithAnotherListIsPending(t *testing.T) {
@@ -274,7 +278,7 @@ func TestPolicyWaiting_NamesTheFirstPolicyByKindThenName(t *testing.T) {
 
 	assert.Equal(t, 0, accepted)
 	require.NotNil(t, waiting)
-	assert.Contains(t, waiting.Message, "ExamplePolicy orders-access-grpc-policy-0 ")
+	assert.Contains(t, waiting.Message, "ExamplePolicy orders-access-grpc-grpcroute-policy ")
 }
 
 func TestPolicyWaiting_AcceptanceForAnotherGatewayDoesNotCount(t *testing.T) {
@@ -379,4 +383,31 @@ func TestPolicyWaiting_LargeIntegersCompareExactly(t *testing.T) {
 	_, reason, _ := onlyFirstWaiting(t, desired, changed)
 
 	assert.Equal(t, "Pending", reason)
+}
+
+func TestPolicyWaiting_NothingCountsWithoutAController(t *testing.T) {
+	desired := desiredPolicies(t)
+	live := livePolicies(
+		livePolicy(t, desired[0], 1, ancestor("", metav1.ConditionTrue, "Accepted", 1)),
+		livePolicy(t, desired[1], 1, ancestor("", metav1.ConditionTrue, "Accepted", 1)),
+	)
+
+	accepted, waiting := PolicyWaiting(desired, live, ParentRef(validParams()), "")
+
+	assert.Equal(t, 0, accepted)
+	require.NotNil(t, waiting)
+	assert.Equal(t, "Pending", waiting.Reason)
+}
+
+func TestPolicyWaiting_NamesTheFirstOfTwoPoliciesThatDifferInTheGroupOnly(t *testing.T) {
+	example := policyTargeting(examplePolicy, "a-policy", "a")
+	other := policyTargeting(otherGroupPolicy, "a-policy", "a")
+	rejected := ancestor(testController, metav1.ConditionFalse, "Invalid", 1)
+	live := livePolicies(livePolicy(t, example, 1), livePolicy(t, other, 1, rejected))
+
+	for _, desired := range [][]*unstructured.Unstructured{{example, other}, {other, example}} {
+		_, waiting := PolicyWaiting(desired, live, ParentRef(validParams()), testController)
+		require.NotNil(t, waiting)
+		assert.Equal(t, "Invalid", waiting.Reason, "other.example.com comes before policies.example.com")
+	}
 }

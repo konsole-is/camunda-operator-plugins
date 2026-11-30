@@ -108,8 +108,8 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 		return nil, fmt.Errorf("resolving the policy kinds: %w", err)
 	}
 
-	// A change of a policy, also of its status, reconciles its request.
-	owns := []client.Object{&gatewayv1.HTTPRoute{}, &gatewayv1.GRPCRoute{}}
+	// The garbage collector must not delete a policy before its route.
+	var ownsByLabels []client.Object
 	for _, gvk := range kinds.sorted() {
 		if !kinds[gvk] {
 			mgr.GetLogger().Info(
@@ -121,7 +121,7 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 
 		kind := &unstructured.Unstructured{}
 		kind.SetGroupVersionKind(gvk)
-		owns = append(owns, kind)
+		ownsByLabels = append(ownsByLabels, kind)
 	}
 
 	plugin := &Plugin{
@@ -136,7 +136,8 @@ func NewManager(cfg *rest.Config, opts Options) (ctrl.Manager, error) {
 		Version:        version.Version(),
 		Registrations:  opts.Registrations,
 		ServiceAccount: opts.ServiceAccount,
-		Owns:           owns,
+		Owns:           []client.Object{&gatewayv1.HTTPRoute{}, &gatewayv1.GRPCRoute{}},
+		OwnsByLabels:   ownsByLabels,
 		Watches:        watches(mgr.GetClient()),
 		Resync:         opts.Resync,
 	}, plugin); err != nil {

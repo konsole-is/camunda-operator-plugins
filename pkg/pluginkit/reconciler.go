@@ -35,11 +35,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -69,15 +71,19 @@ const kindGrant = "Grant"
 
 // reconciler serves the PluginRequests of the registrations of one plugin.
 type reconciler[P, I any] struct {
-	client         client.Client
-	reader         client.Reader
-	scheme         *runtime.Scheme
-	events         events.EventRecorder
-	cfg            Config
-	plugin         Plugin[P, I]
-	publisher      *Publisher
-	registrations  map[string]*pluginsv1alpha1.PluginRegistration
+	client        client.Client
+	reader        client.Reader
+	scheme        *runtime.Scheme
+	events        events.EventRecorder
+	cfg           Config
+	plugin        Plugin[P, I]
+	publisher     *Publisher
+	registrations map[string]*pluginsv1alpha1.PluginRegistration
+	// namespacedOwns are the namespaced kinds whose owner references Orphan
+	// removes.
 	namespacedOwns []client.Object
+	// labelKinds are the kinds of Config.OwnsByLabels.
+	labelKinds map[schema.GroupKind]bool
 }
 
 // Reconcile serves one PluginRequest and writes its status once, at the end.
@@ -239,12 +245,31 @@ func (r *reconciler[P, I]) serve(
 		return ctrl.Result{}, err
 	}
 
-	comp, err := r.outputs(request, res.Objects, grants)
+	objs, err := r.prepare(request, res.Objects, grants)
 	if err != nil {
 		stage(request, v1.ConditionReady, ReasonReconcileError, err.Error())
 		return ctrl.Result{}, err
 	}
 
+	comp, err := outputs(objs)
+	if err != nil {
+		stage(request, v1.ConditionReady, ReasonReconcileError, err.Error())
+		return ctrl.Result{}, err
+	}
+
+	// Without an owner reference, the API server does not refuse an apply over
+	// the object of another request.
+	uids, err := r.acquireByLabels(ctx, request, objs)
+	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+	}
+	if err != nil {
+		stage(request, pluginsv1alpha1.ConditionOutputsReady, ReasonReconcileError, err.Error())
+		r.stageReady(request, nil, nil)
+		return ctrl.Result{}, err
+	}
+
+	rec.Client = uidClient{Client: r.client, uids: uids}
 	if err := comp.Reconcile(ctx, rec); err != nil {
 		r.stageReady(request, nil, nil)
 		return ctrl.Result{}, err
@@ -413,46 +438,80 @@ func checkOutputs(registration *pluginsv1alpha1.PluginRegistration, outputs map[
 	return nil
 }
 
-// outputs returns the component that applies the objects and the grants of
-// request, with the condition OutputsReady.
-func (r *reconciler[P, I]) outputs(
+// prepare returns objects and grants, ready to apply for request, in this
+// order.
+func (r *reconciler[P, I]) prepare(
 	request *pluginsv1alpha1.PluginRequest,
 	objects []client.Object,
 	grants []*pluginsv1alpha1.Grant,
-) (*component.Component, error) {
-	b := component.NewComponentBuilder().
-		WithName(outputsComponent).
-		WithConditionType(pluginsv1alpha1.ConditionOutputsReady)
-
+) ([]ownedObject, error) {
 	all := make([]client.Object, 0, len(objects)+len(grants))
 	all = append(all, objects...)
 	for _, g := range grants {
 		all = append(all, g)
 	}
 
+	prepared := make([]ownedObject, 0, len(all))
 	for _, obj := range all {
-		namespaced, err := r.client.IsObjectNamespaced(obj)
-		if err != nil {
-			return nil, fmt.Errorf("finding the scope of %T %q: %w", obj, obj.GetName(), err)
-		}
-
-		u, err := prepareOwned(request, obj, namespaced, r.scheme)
+		owned, err := r.ownershipOf(obj)
 		if err != nil {
 			return nil, err
 		}
 
-		rb := static.NewBuilder(u)
-		if !namespaced {
-			rb = rb.MarkClusterScoped()
+		u, err := prepareOwned(request, obj, owned, r.scheme)
+		if err != nil {
+			return nil, err
 		}
+		prepared = append(prepared, ownedObject{Unstructured: u, owned: owned})
+	}
+	return prepared, nil
+}
+
+// outputs returns the component that applies objs, with the condition
+// OutputsReady.
+func outputs(objs []ownedObject) (*component.Component, error) {
+	b := component.NewComponentBuilder().
+		WithName(outputsComponent).
+		WithConditionType(pluginsv1alpha1.ConditionOutputsReady)
+
+	for _, o := range objs {
+		rb := static.NewBuilder(o.Unstructured)
+		var opts []component.ResourceOption
+		switch o.owned {
+		case clusterScoped:
+			rb = rb.MarkClusterScoped()
+		case ownedByLabels:
+			opts = append(opts, component.Unowned())
+		}
+
 		resource, err := rb.Build()
 		if err != nil {
-			return nil, fmt.Errorf("building the resource %s %q: %w", u.GetKind(), u.GetName(), err)
+			return nil, fmt.Errorf("building the resource %s %q: %w", o.GetKind(), o.GetName(), err)
 		}
-		b = b.WithResource(resource)
+		b = b.WithResource(resource, opts...)
 	}
 
 	return b.Build()
+}
+
+// ownershipOf returns the ownership of obj, an object to apply.
+func (r *reconciler[P, I]) ownershipOf(obj client.Object) (ownership, error) {
+	namespaced, err := r.client.IsObjectNamespaced(obj)
+	if err != nil {
+		return 0, fmt.Errorf("finding the scope of %T %q: %w", obj, obj.GetName(), err)
+	}
+	if !namespaced {
+		return clusterScoped, nil
+	}
+
+	gvk, err := apiutil.GVKForObject(obj, r.scheme)
+	if err != nil {
+		return 0, fmt.Errorf("finding the kind of %T %q: %w", obj, obj.GetName(), err)
+	}
+	if r.labelKinds[gvk.GroupKind()] {
+		return ownedByLabels, nil
+	}
+	return ownedByReference, nil
 }
 
 // stageGrants deletes each Grant of request that is not in wanted, and adds

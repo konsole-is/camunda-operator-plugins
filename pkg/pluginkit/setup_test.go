@@ -58,6 +58,16 @@ func TestSetupRefusesANegativeResync(t *testing.T) {
 	assert.ErrorContains(t, err, "pluginkit: the Resync")
 }
 
+func TestSetupRefusesAKindInOwnsAndInOwnsByLabels(t *testing.T) {
+	cfg := watchConfig(Watch{Object: &corev1.Secret{}, Requests: noRequests})
+	cfg.Owns = []client.Object{&corev1.ConfigMap{}}
+	cfg.OwnsByLabels = []client.Object{&corev1.Service{}, &corev1.ConfigMap{}}
+
+	err := Setup(unreachableManager(t), cfg, nopPlugin{})
+
+	assert.ErrorContains(t, err, "pluginkit: the kind ConfigMap is in Owns and in OwnsByLabels")
+}
+
 // watchConfig returns a valid Config whose second Watch is w.
 func watchConfig(w Watch) Config {
 	return Config{

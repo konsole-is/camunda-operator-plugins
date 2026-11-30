@@ -33,16 +33,36 @@ import (
 	pluginsv1alpha1 "github.com/konsole-is/camunda-operator/api/plugins/v1alpha1"
 )
 
+// ownership is what ties an applied object to its request, beside the
+// registration and request labels.
+type ownership int
+
+const (
+	// ownedByReference is a namespaced object with a controller owner reference.
+	ownedByReference ownership = iota
+	// ownedByLabels is a namespaced object of a kind of Config.OwnsByLabels.
+	ownedByLabels
+	// clusterScoped is an object with the request namespace label.
+	clusterScoped
+)
+
+// ownedObject is an object to apply, as prepareOwned returns it.
+type ownedObject struct {
+	*unstructured.Unstructured
+	owned ownership
+}
+
 // prepareOwned returns a copy of obj, ready to apply for req: without its
 // status, and with the registration and request labels added to its own. A
-// namespaced object goes to the namespace of req when it names none, and gets
-// a controller owner reference to req. A cluster-scoped object gets no owner
-// reference, and also gets the request namespace label. A namespaced object in
-// another namespace, and a cluster-scoped object with a namespace, are errors.
+// namespaced object goes to the namespace of req when it names none. Only an
+// object that is ownedByReference gets a controller owner reference to req,
+// and only a clusterScoped one gets the request namespace label. A namespaced
+// object in another namespace, and a cluster-scoped object with a namespace,
+// are errors.
 func prepareOwned(
 	req *pluginsv1alpha1.PluginRequest,
 	obj client.Object,
-	namespaced bool,
+	owned ownership,
 	scheme *runtime.Scheme,
 ) (*unstructured.Unstructured, error) {
 	gvk, err := apiutil.GVKForObject(obj, scheme)
@@ -67,7 +87,7 @@ func prepareOwned(
 	labels[pluginsv1alpha1.LabelRequest] = req.Name
 	u.SetLabels(labels)
 
-	if !namespaced {
+	if owned == clusterScoped {
 		if u.GetNamespace() != "" {
 			return nil, fmt.Errorf(
 				"%s %q is cluster-scoped and cannot have the namespace %q",
@@ -90,6 +110,10 @@ func prepareOwned(
 			"%s %q is in the namespace %q: an object of a request must be in the namespace %q of the request",
 			gvk.Kind, u.GetName(), u.GetNamespace(), req.Namespace,
 		)
+	}
+
+	if owned == ownedByLabels {
+		return u, nil
 	}
 
 	if err := controllerutil.SetControllerReference(req, u, scheme); err != nil {

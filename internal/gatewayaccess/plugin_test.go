@@ -89,82 +89,160 @@ func policyTargeting(gvk schema.GroupVersionKind, name, route string) *unstructu
 	return u
 }
 
-func TestStalePolicies_ReturnsPoliciesThatAreNotWanted(t *testing.T) {
-	keep := policyTargeting(examplePolicy, "a-policy-0", "a")
-	drop := policyTargeting(examplePolicy, "a-policy-1", "a")
-
-	got := StalePolicies([]*unstructured.Unstructured{keep, drop}, []*unstructured.Unstructured{keep}, nil)
-
-	assert.Equal(t, []*unstructured.Unstructured{drop}, got)
+// staleOf returns StalePolicies for the Gateway of validParams under
+// testController.
+func staleOf(live, desired []*unstructured.Unstructured, going ...client.Object) []*unstructured.Unstructured {
+	return StalePolicies(live, desired, going, ParentRef(validParams()), testController)
 }
 
-func TestStalePolicies_KeepsThePolicyOfARouteThatIsStillGoing(t *testing.T) {
-	policy := policyTargeting(examplePolicy, "a-optimize-policy-0", "a-optimize")
-	going := []client.Object{&gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "a-optimize"}}}
-
-	assert.Empty(t, StalePolicies([]*unstructured.Unstructured{policy}, nil, going))
+// acceptedPolicy returns the live copy of desired that testController accepted.
+func acceptedPolicy(t *testing.T, desired *unstructured.Unstructured) *unstructured.Unstructured {
+	t.Helper()
+	return livePolicy(t, desired, 1, ancestor(testController, metav1.ConditionTrue, "Accepted", 1))
 }
 
-func TestStalePolicies_TheGoingRouteOfAnotherKindDoesNotKeepIt(t *testing.T) {
-	policy := policyTargeting(examplePolicy, "a-policy-0", "a")
-	going := []client.Object{&gatewayv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Name: "a"}}}
+func TestStalePolicies_ReturnsTheOldKindOnceTheReplacementIsAccepted(t *testing.T) {
+	old := policyTargeting(examplePolicy, "a-policy", "a")
+	replacement := policyTargeting(secondPolicy, "a-policy", "a")
 
-	got := StalePolicies([]*unstructured.Unstructured{policy}, nil, going)
-
-	assert.Equal(t, []*unstructured.Unstructured{policy}, got)
-}
-
-func TestStalePolicies_SameNameOfAnotherKindIsStaleOnceTheReplacementIsApplied(t *testing.T) {
-	other := schema.GroupVersionKind{Group: "policies.example.com", Version: "v1alpha1", Kind: "OtherPolicy"}
-	old := policyTargeting(examplePolicy, "a-policy-0", "a")
-	replacement := policyTargeting(other, "a-policy-0", "a")
-
-	got := StalePolicies(
-		[]*unstructured.Unstructured{old, replacement.DeepCopy()},
+	got := staleOf(
+		[]*unstructured.Unstructured{old, acceptedPolicy(t, replacement)},
 		[]*unstructured.Unstructured{replacement},
-		nil,
 	)
 
 	assert.Equal(t, []*unstructured.Unstructured{old}, got)
 }
 
-func TestStalePolicies_KeepsThePolicyOfARouteUntilItsReplacementIsApplied(t *testing.T) {
-	other := schema.GroupVersionKind{Group: "policies.example.com", Version: "v1alpha1", Kind: "OtherPolicy"}
-	old := policyTargeting(examplePolicy, "a-policy-0", "a")
-	replacement := policyTargeting(other, "a-policy-0", "a")
+func TestStalePolicies_KeepsTheOldKindUntilTheReplacementIsAccepted(t *testing.T) {
+	old := policyTargeting(examplePolicy, "a-policy", "a")
+	replacement := policyTargeting(secondPolicy, "a-policy", "a")
+	terminating := acceptedPolicy(t, replacement)
+	terminating.SetDeletionTimestamp(new(metav1.Now()))
+	otherSpec := acceptedPolicy(t, replacement)
+	require.NoError(t, unstructured.SetNestedField(otherSpec.Object, []any{}, "spec", "targetRefs"))
 
-	assert.Empty(t, StalePolicies([]*unstructured.Unstructured{old}, []*unstructured.Unstructured{replacement}, nil))
+	for name, live := range map[string]*unstructured.Unstructured{
+		"without a report": livePolicy(t, replacement, 1),
+		"refused": livePolicy(
+			t,
+			replacement,
+			1,
+			ancestor(testController, metav1.ConditionFalse, "Conflicted", 1),
+		),
+		"accepted in an older generation": livePolicy(
+			t,
+			replacement,
+			2,
+			ancestor(testController, metav1.ConditionTrue, "Accepted", 1),
+		),
+		"accepted by another controller": livePolicy(
+			t,
+			replacement,
+			1,
+			ancestor("other.example/controller", metav1.ConditionTrue, "Accepted", 1),
+		),
+		"with another spec": otherSpec,
+		"terminating":       terminating,
+	} {
+		got := staleOf([]*unstructured.Unstructured{old, live}, []*unstructured.Unstructured{replacement})
+		assert.Empty(t, got, name)
+	}
+
+	assert.Empty(
+		t,
+		staleOf([]*unstructured.Unstructured{old}, []*unstructured.Unstructured{replacement}),
+		"not applied yet",
+	)
 }
 
-func TestStalePolicies_KeepsThePolicyOfARouteWhileAnotherPolicyHoldsAnOldSpec(t *testing.T) {
-	kept := policyTargeting(examplePolicy, "a-policy-0", "a")
-	require.NoError(t, unstructured.SetNestedField(kept.Object, "Log", "spec", "mode"))
-	shifted := policyTargeting(examplePolicy, "a-policy-1", "a")
-	desired := policyTargeting(examplePolicy, "a-policy-0", "a")
-	require.NoError(t, unstructured.SetNestedField(desired.Object, "Deny", "spec", "mode"))
+func TestStalePolicies_KeepsTheOldKindWhileTheGatewayIsNotFound(t *testing.T) {
+	old := policyTargeting(examplePolicy, "a-policy", "a")
+	replacement := policyTargeting(secondPolicy, "a-policy", "a")
 
-	got := StalePolicies([]*unstructured.Unstructured{kept, shifted}, []*unstructured.Unstructured{desired}, nil)
+	got := StalePolicies(
+		[]*unstructured.Unstructured{old, acceptedPolicy(t, replacement)},
+		[]*unstructured.Unstructured{replacement},
+		nil,
+		ParentRef(validParams()),
+		"",
+	)
 
 	assert.Empty(t, got)
 }
 
-func TestStalePolicies_PolicyOfARouteWithoutTemplatesIsStale(t *testing.T) {
-	policy := policyTargeting(examplePolicy, "a-policy-0", "a")
+func TestStalePolicies_KeepsADroppedKindUntilEveryRemainingKindOfItsRouteIsAccepted(t *testing.T) {
+	dropped := policyTargeting(examplePolicy, "a-policy", "a")
+	first := policyTargeting(secondPolicy, "a-policy", "a")
+	second := policyTargeting(otherGroupPolicy, "a-policy", "a")
+	desired := []*unstructured.Unstructured{first, second}
+	refused := livePolicy(t, second, 1, ancestor(testController, metav1.ConditionFalse, "Invalid", 1))
 
-	got := StalePolicies([]*unstructured.Unstructured{policy}, nil, nil)
+	assert.Empty(t, staleOf([]*unstructured.Unstructured{dropped, acceptedPolicy(t, first), refused}, desired))
+	assert.Equal(
+		t,
+		[]*unstructured.Unstructured{dropped},
+		staleOf([]*unstructured.Unstructured{dropped, acceptedPolicy(t, first), acceptedPolicy(t, second)}, desired),
+	)
+}
+
+func TestStalePolicies_APolicyOfAnotherRouteDoesNotKeepIt(t *testing.T) {
+	old := policyTargeting(examplePolicy, "a-policy", "a")
+	replacement := policyTargeting(secondPolicy, "a-policy", "a")
+	elsewhere := policyTargeting(secondPolicy, "b-policy", "b")
+
+	got := staleOf(
+		[]*unstructured.Unstructured{old, acceptedPolicy(t, replacement)},
+		[]*unstructured.Unstructured{replacement, elsewhere},
+	)
+
+	assert.Equal(t, []*unstructured.Unstructured{old}, got)
+}
+
+func TestStalePolicies_AKindOfAnotherGroupIsAnotherPolicy(t *testing.T) {
+	old := policyTargeting(examplePolicy, "a-policy", "a")
+	replacement := policyTargeting(otherGroupPolicy, "a-policy", "a")
+
+	got := staleOf(
+		[]*unstructured.Unstructured{old, acceptedPolicy(t, replacement)},
+		[]*unstructured.Unstructured{replacement},
+	)
+
+	assert.Equal(t, []*unstructured.Unstructured{old}, got)
+}
+
+func TestStalePolicies_ANewVersionOfItsKindIsTheSamePolicy(t *testing.T) {
+	alpha := policyTargeting(examplePolicy, "a-policy", "a")
+	stable := policyTargeting(examplePolicy.GroupKind().WithVersion("v1"), "a-policy", "a")
+	dropped := policyTargeting(secondPolicy, "a-policy", "a")
+
+	got := staleOf(
+		[]*unstructured.Unstructured{acceptedPolicy(t, alpha), dropped},
+		[]*unstructured.Unstructured{stable},
+	)
+
+	assert.Equal(t, []*unstructured.Unstructured{dropped}, got)
+}
+
+func TestStalePolicies_KeepsThePolicyOfARouteThatIsStillGoing(t *testing.T) {
+	policy := policyTargeting(examplePolicy, "a-optimize-policy", "a-optimize")
+	going := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "a-optimize"}}
+
+	assert.Empty(t, staleOf([]*unstructured.Unstructured{policy}, nil, going))
+}
+
+func TestStalePolicies_TheGoingRouteOfAnotherKindDoesNotKeepIt(t *testing.T) {
+	policy := policyTargeting(examplePolicy, "a-policy", "a")
+	going := &gatewayv1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+
+	got := staleOf([]*unstructured.Unstructured{policy}, nil, going)
 
 	assert.Equal(t, []*unstructured.Unstructured{policy}, got)
 }
 
-func TestStalePolicies_KeepsThePolicyOfARouteWhileAnotherPolicyHoldsADroppedField(t *testing.T) {
-	desired := policyTargeting(examplePolicy, "a-policy-0", "a")
-	desired.SetAnnotations(map[string]string{AnnotationSpecHash: "hash-of-the-new-spec"})
-	kept := desired.DeepCopy()
-	require.NoError(t, unstructured.SetNestedField(kept.Object, "Deny", "spec", "mode"))
-	kept.SetAnnotations(map[string]string{AnnotationSpecHash: "hash-of-the-old-spec"})
-	shifted := policyTargeting(examplePolicy, "a-policy-1", "a")
+func TestStalePolicies_PolicyOfARouteWithoutTemplatesIsStale(t *testing.T) {
+	policy := policyTargeting(examplePolicy, "a-policy", "a")
 
-	got := StalePolicies([]*unstructured.Unstructured{kept, shifted}, []*unstructured.Unstructured{desired}, nil)
+	got := staleOf([]*unstructured.Unstructured{policy}, nil)
 
-	assert.Empty(t, got)
+	assert.Equal(t, []*unstructured.Unstructured{policy}, got)
 }

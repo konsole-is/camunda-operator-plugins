@@ -38,10 +38,11 @@ import (
 // controller for the Gateway of parent or for the route of the policy, and
 // each such entry reports Accepted=True for the current generation. The live
 // copy can hold more fields than desired: the API server defaults them. The
-// entries for another ancestor or of another controller do not count. waiting
-// is nil when every policy counts. Otherwise it describes the first policy, by kind and then by
-// name, that does not: the reason Pending until controller reports on it, or
-// the reason and the message of its False condition.
+// entries for another ancestor or of another controller do not count, and
+// without a controller none does. waiting is nil when every policy counts.
+// Otherwise it describes the first policy, by kind, name, and group, that does
+// not: the reason Pending until controller reports on it, or the reason and
+// the message of its False condition.
 func PolicyWaiting(
 	desired []*unstructured.Unstructured,
 	live map[PolicyKey]*unstructured.Unstructured,
@@ -50,7 +51,11 @@ func PolicyWaiting(
 ) (accepted int, waiting *pluginkit.Waiting) {
 	sorted := slices.Clone(desired)
 	slices.SortFunc(sorted, func(a, b *unstructured.Unstructured) int {
-		return cmp.Or(cmp.Compare(a.GetKind(), b.GetKind()), cmp.Compare(a.GetName(), b.GetName()))
+		return cmp.Or(
+			cmp.Compare(a.GetKind(), b.GetKind()),
+			cmp.Compare(a.GetName(), b.GetName()),
+			cmp.Compare(a.GroupVersionKind().Group, b.GroupVersionKind().Group),
+		)
 	})
 
 	for _, obj := range sorted {
@@ -79,7 +84,7 @@ func policyWaiting(
 			controller,
 		),
 	}
-	if obj == nil {
+	if obj == nil || controller == "" {
 		return pending
 	}
 

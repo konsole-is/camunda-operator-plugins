@@ -140,11 +140,16 @@ func (p *Plugin) Reconcile(
 		return pluginkit.Result{}, err
 	}
 
+	controller, noGateway, err := GatewayController(ctx, p.reader, req.Parameters)
+	if err != nil {
+		return pluginkit.Result{}, err
+	}
+
 	if err := deletePolicies(
 		ctx,
 		p.client,
 		req,
-		StalePolicies(livePolicies, policies, going),
+		StalePolicies(livePolicies, policies, going, ParentRef(req.Parameters), controller),
 		"that the parameters or the routes no longer ask for",
 	); err != nil {
 		return pluginkit.Result{}, err
@@ -193,14 +198,14 @@ func (p *Plugin) Reconcile(
 				eventReasonPolicyCreated,
 				eventActionCreate,
 				"Applying the %s %s for the %s %s",
-				key.GVK.Kind,
+				key.GroupKind.Kind,
 				key.Name,
 				target.Kind,
 				target.Name,
 			)
 		}
 		resources = append(resources, pluginsv1alpha1.ResourceRef{
-			Kind:     key.GVK.Kind,
+			Kind:     key.GroupKind.Kind,
 			Name:     key.Name,
 			Role:     "Policy of the " + target.Kind + " " + target.Name,
 			OnOrphan: pluginsv1alpha1.OnOrphanDeleted,
@@ -208,11 +213,6 @@ func (p *Plugin) Reconcile(
 		objects = append(objects, obj)
 	}
 	objects = append(objects, a.routes...)
-
-	controller, noGateway, err := GatewayController(ctx, p.reader, req.Parameters)
-	if err != nil {
-		return pluginkit.Result{}, err
-	}
 
 	accepted, waiting := RouteWaiting(a.routes, liveByKey, ParentRef(req.Parameters), controller)
 	policiesAccepted, policyWaiting := PolicyWaiting(policies, livePolicyByKey, ParentRef(req.Parameters), controller)
@@ -452,11 +452,13 @@ func listPolicies(
 
 // StalePolicies returns the policies of live whose kind and name are not in
 // desired. A policy of a route stays while that route is in goingRoutes, and
-// while a policy of desired for that route has no live copy that holds its
-// spec and is not deleting.
+// while a policy of desired for that route does not count for PolicyWaiting
+// with parent and controller.
 func StalePolicies(
 	live, desired []*unstructured.Unstructured,
 	goingRoutes []client.Object,
+	parent gatewayv1.ParentReference,
+	controller gatewayv1.GatewayController,
 ) []*unstructured.Unstructured {
 	liveByKey := make(map[PolicyKey]*unstructured.Unstructured, len(live))
 	for _, obj := range live {
@@ -467,8 +469,7 @@ func StalePolicies(
 	keep := make(map[RouteKey]bool, len(desired)+len(goingRoutes))
 	for _, obj := range desired {
 		wanted[KeyOfPolicy(obj)] = true
-		current := liveByKey[KeyOfPolicy(obj)]
-		if current == nil || !current.GetDeletionTimestamp().IsZero() || !holdsSpec(obj, current) {
+		if policyWaiting(obj, liveByKey[KeyOfPolicy(obj)], parent, controller) != nil {
 			keep[policyTarget(obj)] = true
 		}
 	}
