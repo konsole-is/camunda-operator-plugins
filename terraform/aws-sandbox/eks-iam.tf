@@ -1090,9 +1090,9 @@ data "aws_iam_policy_document" "eks_run_node" {
   }
 }
 
-# What sweep.sh --run and leftovers.sh need for the hub role and the key of
-# an EKS run, as the policies of the CI role in iam.tf, narrowed to reads and
-# removals.
+# What cleanup sweep --run and cleanup leftovers need for the hub role and the
+# key of an EKS run, as the policies of the CI role in iam.tf, narrowed to
+# reads and removals.
 data "aws_iam_policy_document" "eks_cleanup" {
   statement {
     sid = "Lists"

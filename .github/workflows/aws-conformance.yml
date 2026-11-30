@@ -71,6 +71,11 @@ jobs:
       - name: Install the kind tools
         uses: ./.github/actions/kind-tools
 
+      # Before the job creates anything in AWS, so that each cleanup step finds
+      # the command.
+      - name: Build the sandbox cleanup
+        uses: ./.github/actions/sandbox-cleanup
+
       - name: Get the credentials of the CI role
         id: aws
         uses: aws-actions/configure-aws-credentials@v6
@@ -159,7 +164,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      # leftovers.sh refuses an ID that does not match cpo-ci-[a-z0-9-]{1,40}.
+      # cleanup refuses an ID that does not match cpo-ci-[a-z0-9-]{1,40}.
       RUN_ID: cpo-ci-${{ github.run_id }}-${{ github.run_attempt }}-awskit
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_KMS_REPLICA_REGION: ${{ vars.AWS_KMS_REPLICA_REGION }}
@@ -172,6 +177,11 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      # Before the job creates anything in AWS, so that each cleanup step finds
+      # the command.
+      - name: Build the sandbox cleanup
+        uses: ./.github/actions/sandbox-cleanup
 
       - name: Get the credentials of the CI role
         id: aws

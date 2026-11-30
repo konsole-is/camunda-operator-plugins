@@ -12,8 +12,8 @@
 # Usage: plugin-role.sh <run-id> <name> <namespace> <service-account> <policy-file>...
 #
 # Run it after issuer.sh up. Needs AWS_REGION, AWS_ISSUER_BUCKET, and the
-# credentials of the CI role. When a call fails, sweep.sh --run removes what
-# the script created before it.
+# credentials of the CI role. When a call fails, cleanup sweep --run removes
+# what the script created before it.
 set -euo pipefail
 
 if [ $# -lt 5 ]; then

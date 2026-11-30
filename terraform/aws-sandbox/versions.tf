@@ -14,6 +14,10 @@ terraform {
       source  = "hashicorp/archive"
       version = "~> 2.8"
     }
+    external = {
+      source  = "hashicorp/external"
+      version = "~> 2.4"
+    }
   }
 
   # Created by hand before the first apply. See README.md.
