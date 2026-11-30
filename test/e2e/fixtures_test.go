@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	fleetv1alpha1 "github.com/konsole-is/camunda-operator/api/fleet/v1alpha1"
+	providersv1 "github.com/konsole-is/camunda-operator/api/providers/v1"
 	v1 "github.com/konsole-is/camunda-operator/api/v1"
 )
 
@@ -111,13 +112,13 @@ func clusterPreset(name string) *v1.CamundaClusterPreset {
 // elasticsearchPreset returns one Elasticsearch node that fits a kind node
 // beside the cluster. The memory limit holds the heap of 512m and the memory
 // outside the heap.
-func elasticsearchPreset(name string) *v1.ElasticsearchClusterPreset {
+func elasticsearchPreset(name string) *providersv1.ElasticsearchClusterPreset {
 	resources := requests("500m", "1Gi")
 	resources.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1536Mi")}
 
-	return &v1.ElasticsearchClusterPreset{
+	return &providersv1.ElasticsearchClusterPreset{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1.ElasticsearchClusterPresetSpec{Cluster: v1.ElasticsearchClusterSpec{
+		Spec: providersv1.ElasticsearchClusterPresetSpec{Cluster: providersv1.ElasticsearchClusterSpec{
 			Replicas:    new(int32(1)),
 			StorageSize: new(resource.MustParse("1Gi")),
 			Resources:   resources,
