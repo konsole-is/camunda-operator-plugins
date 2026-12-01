@@ -215,7 +215,7 @@ CONFORMANCE_REPORT ?= $(LOCALBIN)/conformance/$(PLUGIN)$(if $(CONFORMANCE_SET),-
 # renovate: datasource=github-releases depName=envoyproxy/gateway
 ENVOY_GATEWAY_VERSION ?= v1.10.0
 # renovate: datasource=docker depName=rustfs/rustfs
-RUSTFS_VERSION ?= 1.0.5
+RUSTFS_VERSION ?= 1.0.7
 # CERT_MANAGER_VERSION and POD_IDENTITY_WEBHOOK_VERSION are the releases that
 # give the pods of the AWS conformance runs and of the AWS journey their
 # roles, as on EKS.
