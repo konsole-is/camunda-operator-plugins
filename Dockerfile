@@ -2,7 +2,7 @@
 # builder runs on the platform of the build host and cross-compiles, so a
 # multi-platform build needs no emulation. The base images are pinned by
 # digest, so the release publishes the same layers that its scan checked.
-FROM --platform=$BUILDPLATFORM golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG PLUGIN
