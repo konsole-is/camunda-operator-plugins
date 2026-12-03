@@ -19,7 +19,6 @@ package awss3_test
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -516,6 +515,9 @@ var _ = Describe("the AWS S3 plugin", func() {
 
 		poke(request)
 
+		Eventually(func(g Gomega) {
+			g.Expect(eventReasons(g, ns)).To(ContainElement("LifecycleUpdated"))
+		}, timeout).Should(Succeed())
 		Consistently(func(g Gomega) {
 			reasons := eventReasons(g, ns)
 			g.Expect(reasons).NotTo(ContainElement("DriftCorrected"))
@@ -606,6 +608,8 @@ var _ = Describe("the AWS S3 plugin", func() {
 		for _, ref := range osc.OwnerReferences {
 			Expect(ref.UID).NotTo(Equal(uid))
 		}
-		Expect(strings.Join(eventReasons(Default, ns), ",")).To(ContainSubstring("BucketReleased"))
+		Eventually(func(g Gomega) {
+			g.Expect(eventReasons(g, ns)).To(ContainElement("BucketReleased"))
+		}, timeout).Should(Succeed())
 	})
 })

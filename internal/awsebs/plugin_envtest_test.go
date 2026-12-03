@@ -110,7 +110,9 @@ var _ = Describe("the AWS EBS plugin", func() {
 			Role:     "Volumes of the cluster",
 			OnOrphan: pluginsv1alpha1.OnOrphanKept,
 		}}))
-		Expect(eventsOf(Default, request, "StorageClassCreated")).To(HaveLen(1))
+		Eventually(func(g Gomega) {
+			g.Expect(eventsOf(g, request, "StorageClassCreated")).To(HaveLen(1))
+		}).Should(Succeed())
 	})
 
 	It("replaces the StorageClass under the same name with one event when a parameter changes", func() {
@@ -128,10 +130,13 @@ var _ = Describe("the AWS EBS plugin", func() {
 			g.Expect(sc.UID).NotTo(Equal(uid))
 			g.Expect(sc.Parameters).To(HaveKeyWithValue("type", "io2"))
 		}).Should(Succeed())
-		Consistently(func(g Gomega) {
+		Eventually(func(g Gomega) {
 			replaced := eventsOf(g, request, "StorageClassReplaced")
 			g.Expect(replaced).To(HaveLen(1))
 			g.Expect(replaced[0].Note).To(ContainSubstring("parameters.type"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(eventsOf(g, request, "StorageClassReplaced")).To(HaveLen(1))
 		}).WithTimeout(3 * resync).Should(Succeed())
 		waitReady(request)
 	})
