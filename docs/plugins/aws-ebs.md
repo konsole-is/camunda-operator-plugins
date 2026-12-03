@@ -125,8 +125,11 @@ After a change of the key, keep the old key enabled, and keep the right of the d
 These volumes of the cluster use the StorageClass:
 
 - The volumes of the Zeebe brokers.
-- The volumes of the Elasticsearch or PostgreSQL server of the cluster, when the claim selects a built-in `elasticsearch` or `database-server` option.
-- The volumes of the PostgreSQL server of the management plane, when its claim selects the built-in `management-database-server` option.
+- The volumes of the Elasticsearch server of the cluster, when the claim selects the built-in `elasticsearch` option.
+- The data volumes of the PostgreSQL server of the cluster, when the claim selects the built-in `database-server` option.
+- The data volumes of the PostgreSQL server of the management plane, when its claim selects the built-in `management-database-server` option.
+
+For a PostgreSQL server, the operator puts the name in `spec.storage.className` of the `DatabaseServer`. The class of the server decides how it uses the name. The class `cloudnative-pg` gives the data volumes this StorageClass.
 
 `spec.zeebe.storageClassName` cannot change after the `CamundaCluster` exists. Select the option when you create the claim.
 

@@ -22,7 +22,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.52.0
 	github.com/aws/smithy-go v1.28.9
 	github.com/go-logr/logr v1.4.4
-	github.com/konsole-is/camunda-operator/api v0.2.1-0.20261130160059-0f76ddc1733e
+	github.com/konsole-is/camunda-operator/api v0.2.1-0.20261203140010-445e3ae8993d
 	github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203140010-445e3ae8993d
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
