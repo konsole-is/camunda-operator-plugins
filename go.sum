@@ -175,8 +175,8 @@ github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLM
 github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/konsole-is/camunda-operator/api v0.2.1-0.20261203140010-445e3ae8993d h1:B7Lh+LZ1RE8OrIvpX7w74gJdqDkRhqWeXA90qjJTRHk=
 github.com/konsole-is/camunda-operator/api v0.2.1-0.20261203140010-445e3ae8993d/go.mod h1:N7uvz/MsiXt/q2nWYobLntQuj3S9MH4/TV2F3N0P1nQ=
-github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203140010-445e3ae8993d h1:Z4N+SIn4RiP25VYBctAIaKZFd7ADf9rxJt4Wl5+ha7Q=
-github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203140010-445e3ae8993d/go.mod h1:Dk981b5xotGe92S5xBNr1l742WUbp9Niyemzkq18IiQ=
+github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203150420-1f090437cc05 h1:iFFlhbVvzerDKOPKD+1QaYQwisLEleDeq/qhsr64GWU=
+github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203150420-1f090437cc05/go.mod h1:Dk981b5xotGe92S5xBNr1l742WUbp9Niyemzkq18IiQ=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
