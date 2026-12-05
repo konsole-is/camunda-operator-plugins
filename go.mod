@@ -23,7 +23,7 @@ require (
 	github.com/aws/smithy-go v1.28.9
 	github.com/go-logr/logr v1.4.4
 	github.com/konsole-is/camunda-operator/api v0.2.1-0.20261203140010-445e3ae8993d
-	github.com/konsole-is/camunda-operator/conformance v0.0.0-20261203150420-1f090437cc05
+	github.com/konsole-is/camunda-operator/conformance v0.0.0-20261205110944-c622bd2f82e9
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
 	github.com/sourcehawk/operator-component-framework v0.24.1
