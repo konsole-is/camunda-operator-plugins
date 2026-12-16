@@ -19,6 +19,16 @@
     enabled: true,
     labels: ["security"],
   },
+  // The rule of packageRules that turns automerge on says which updates
+  // merge. The ruleset default-open-source-protection of main lets the
+  // Renovate app merge a pull request without a review, and the ruleset
+  // renovate-gate requires the check of .github/workflows/renovate-gate.yml,
+  // which the app does not bypass. Renovate merges the pull request itself
+  // and does not use the auto-merge of GitHub. The ruleset requires a linear
+  // history, so the merge is a squash.
+  platformAutomerge: false,
+  automergeType: "pr",
+  automergeStrategy: "squash",
   customManagers: [
     {
       // The marker, then `NAME ?= <version>` or `key: <version>` on the next
@@ -31,6 +41,13 @@
     },
   ],
   packageRules: [
+    {
+      // A minor or patch update merges when CI is green. A major update
+      // waits for a person, because it can change behavior that no test
+      // covers. A security update follows the same rule by its update type.
+      matchUpdateTypes: ["minor", "patch", "digest", "pin", "pinDigest"],
+      automerge: true,
+    },
     {
       matchUpdateTypes: ["minor", "patch"],
       schedule: ["* * 1,15 * *"],
