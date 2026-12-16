@@ -127,7 +127,7 @@ var _ = Describe("the conformance suite", func() {
 			Kind:                      "CamundaCluster",
 			Name:                      "orders",
 			ServiceAccountName:        "orders-camunda",
-			AdditionalServiceAccounts: []string{"orders-es-es"},
+			AdditionalServiceAccounts: []string{"orders-search-es"},
 		})
 
 		Expect(rolesOf(irsa, ns)).To(HaveLen(1))

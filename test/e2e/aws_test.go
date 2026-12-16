@@ -78,7 +78,6 @@ var _ = Describe("the AWS journey", Ordered, Label(labelAWS), func() {
 			basicPlatform(fixtureName),
 			release(fixtureName),
 			clusterPreset(fixtureName),
-			elasticsearchPreset(fixtureName),
 			awsEnvironment(requiredEnv("RUN_ID")),
 			environmentNamespace(awsSet, awsSet),
 			awsClaim(),
@@ -148,11 +147,11 @@ var _ = Describe("the AWS journey", Ordered, Label(labelAWS), func() {
 			"--query", "ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.KMSMasterKeyID",
 		)).To(WithTransform(strings.TrimSpace, Equal(key)))
 
-		createAll(&v1.LogicalBackupElasticsearch{
+		createAll(&v1.LogicalBackupSearch{
 			ObjectMeta: metav1.ObjectMeta{Name: backupName, Namespace: awsSet},
-			Spec:       v1.LogicalBackupElasticsearchSpec{ClusterRef: v1.ClusterRef{Name: cluster.Name}},
+			Spec:       v1.LogicalBackupSearchSpec{ClusterRef: v1.ClusterRef{Name: cluster.Name}},
 		})
-		var backup v1.LogicalBackupElasticsearch
+		var backup v1.LogicalBackupSearch
 		Eventually(func(g Gomega) {
 			g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: awsSet, Name: backupName}, &backup)).To(Succeed())
 			if backup.Status.Phase == v1.LogicalBackupFailed {
@@ -207,18 +206,21 @@ func awsEnvironment(runID string) *fleetv1alpha1.Environment {
 		Spec: fleetv1alpha1.EnvironmentSpec{
 			PlatformConfigRef: fixtureName,
 			Presets: fleetv1alpha1.EnvironmentPresets{
-				CamundaCluster:       []string{fixtureName},
-				ElasticsearchCluster: []string{fixtureName},
+				CamundaCluster: []string{fixtureName},
 			},
-			Releases: &fleetv1alpha1.EnvironmentReleases{Allowed: []string{fixtureName}, Default: fixtureName},
+			SearchServerClasses: []string{searchServerClass},
+			Releases: &fleetv1alpha1.EnvironmentReleases{
+				Allowed: []string{fixtureName},
+				Default: fixtureName,
+			},
 			Sections: map[string]fleetv1alpha1.SectionPolicy{
 				sectionCloudIdentity:    onlyRegistration(registrationIdentity),
 				sectionEncryptionKey:    onlyRegistration(registrationKMSKey),
 				sectionBackupStorage:    onlyRegistration(registrationS3),
-				sectionSecondaryStorage: onlyRegistration(registrationElasticsearch),
+				sectionSecondaryStorage: onlyRegistration(registrationSearchServer),
 			},
 			Parameters: map[string]fleetv1alpha1.ParameterPolicies{
-				registrationElasticsearch: {"preset": fixedParameter(fixtureName)},
+				registrationSearchServer: searchServerParameters(),
 				// The sandbox refuses every other deletion window of a key.
 				registrationKMSKey: {"pendingWindowDays": fixedParameter(7)},
 				// The controller role of the run and the sweep of the sandbox
@@ -238,7 +240,7 @@ func awsClaim() *fleetv1alpha1.CamundaClusterClaim {
 				{Section: sectionCloudIdentity, Registration: registrationIdentity},
 				{Section: sectionEncryptionKey, Registration: registrationKMSKey},
 				{Section: sectionBackupStorage, Registration: registrationS3},
-				{Section: sectionSecondaryStorage, Registration: registrationElasticsearch},
+				{Section: sectionSecondaryStorage, Registration: registrationSearchServer},
 			},
 			DeletionPolicy: pluginsv1alpha1.DeletionPolicyDelete,
 		},

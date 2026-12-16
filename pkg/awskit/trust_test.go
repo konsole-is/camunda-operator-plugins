@@ -29,7 +29,12 @@ var provider = OIDCProvider{
 }
 
 func TestTrustPolicyWithIRSATrustsEachServiceAccount(t *testing.T) {
-	doc, err := TrustPolicy(ModeIRSA, provider, "team-a", []string{"orders-es-es", "orders-camunda", "orders-camunda"})
+	doc, err := TrustPolicy(
+		ModeIRSA,
+		provider,
+		"team-a",
+		[]string{"orders-search-es", "orders-camunda", "orders-camunda"},
+	)
 
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"Version":"2012-10-17","Statement":[{
@@ -40,7 +45,7 @@ func TestTrustPolicyWithIRSATrustsEachServiceAccount(t *testing.T) {
 			"oidc.eks.eu-west-1.amazonaws.com/id/ABC:aud":"sts.amazonaws.com",
 			"oidc.eks.eu-west-1.amazonaws.com/id/ABC:sub":[
 				"system:serviceaccount:team-a:orders-camunda",
-				"system:serviceaccount:team-a:orders-es-es"]}}}]}`, string(doc))
+				"system:serviceaccount:team-a:orders-search-es"]}}}]}`, string(doc))
 }
 
 func TestTrustPolicyWithPodIdentityTrustsTheEKSService(t *testing.T) {

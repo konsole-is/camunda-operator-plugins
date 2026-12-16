@@ -97,7 +97,6 @@ var _ = Describe("the EKS proof", Ordered, ContinueOnFailure, Label(labelEKS), f
 			basicPlatform(fixtureName),
 			release(fixtureName),
 			preset,
-			elasticsearchPreset(fixtureName),
 			eksEnvironment(),
 			environmentNamespace(eksSet, eksSet),
 			eksClaim(),
@@ -227,18 +226,21 @@ func eksEnvironment() *fleetv1alpha1.Environment {
 		Spec: fleetv1alpha1.EnvironmentSpec{
 			PlatformConfigRef: fixtureName,
 			Presets: fleetv1alpha1.EnvironmentPresets{
-				CamundaCluster:       []string{fixtureName},
-				ElasticsearchCluster: []string{fixtureName},
+				CamundaCluster: []string{fixtureName},
 			},
-			Releases: &fleetv1alpha1.EnvironmentReleases{Allowed: []string{fixtureName}, Default: fixtureName},
+			SearchServerClasses: []string{searchServerClass},
+			Releases: &fleetv1alpha1.EnvironmentReleases{
+				Allowed: []string{fixtureName},
+				Default: fixtureName,
+			},
 			Sections: map[string]fleetv1alpha1.SectionPolicy{
 				sectionCloudIdentity:    onlyRegistration(registrationPodIdentity),
 				sectionEncryptionKey:    onlyRegistration(registrationKMSKey),
 				sectionVolumeEncryption: onlyRegistration(registrationEBS),
-				sectionSecondaryStorage: onlyRegistration(registrationElasticsearch),
+				sectionSecondaryStorage: onlyRegistration(registrationSearchServer),
 			},
 			Parameters: map[string]fleetv1alpha1.ParameterPolicies{
-				registrationElasticsearch: {"preset": fixedParameter(fixtureName)},
+				registrationSearchServer: searchServerParameters(),
 				// The sandbox refuses every other deletion window of a key.
 				registrationKMSKey: {"pendingWindowDays": fixedParameter(7)},
 			},
@@ -255,7 +257,7 @@ func eksClaim() *fleetv1alpha1.CamundaClusterClaim {
 				{Section: sectionCloudIdentity, Registration: registrationPodIdentity},
 				{Section: sectionEncryptionKey, Registration: registrationKMSKey},
 				{Section: sectionVolumeEncryption, Registration: registrationEBS},
-				{Section: sectionSecondaryStorage, Registration: registrationElasticsearch},
+				{Section: sectionSecondaryStorage, Registration: registrationSearchServer},
 			},
 			DeletionPolicy: pluginsv1alpha1.DeletionPolicyDelete,
 		},

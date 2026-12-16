@@ -231,27 +231,27 @@ var _ = Describe("the AWS identity hub", func() {
 
 	It("trusts the target ServiceAccount and each additional one, and no other", func() {
 		ns := newNamespace()
-		request := hubRequest(irsa.registration, ns, "orders-es-es", "orders-pg-postgres")
+		request := hubRequest(irsa.registration, ns, "orders-search-es", "orders-pg-postgres")
 		readyRequest(request)
 
 		Eventually(func(g Gomega) {
 			g.Expect(subjects(g, roleOf(g, irsa, ns))).To(ConsistOf(
 				"system:serviceaccount:"+ns+":orders-camunda",
-				"system:serviceaccount:"+ns+":orders-es-es",
+				"system:serviceaccount:"+ns+":orders-search-es",
 				"system:serviceaccount:"+ns+":orders-pg-postgres",
 			))
 		}, timeout).Should(Succeed())
 
 		Eventually(func(g Gomega) {
 			got := read(g, request.DeepCopy())
-			got.Spec.Target.AdditionalServiceAccounts = []string{"orders-es-es"}
+			got.Spec.Target.AdditionalServiceAccounts = []string{"orders-search-es"}
 			g.Expect(k8s.Update(ctx, got)).To(Succeed())
 		}, timeout).Should(Succeed())
 
 		Eventually(func(g Gomega) {
 			g.Expect(subjects(g, roleOf(g, irsa, ns))).To(ConsistOf(
 				"system:serviceaccount:"+ns+":orders-camunda",
-				"system:serviceaccount:"+ns+":orders-es-es",
+				"system:serviceaccount:"+ns+":orders-search-es",
 			))
 		}, timeout).Should(Succeed())
 	})
@@ -460,7 +460,7 @@ var _ = Describe("the AWS identity hub", func() {
 
 	It("revokes the trust of a request that names no ServiceAccount any more", func() {
 		ns := newNamespace()
-		request := hubRequest(irsa.registration, ns, "orders-es-es")
+		request := hubRequest(irsa.registration, ns, "orders-search-es")
 		readyRequest(request)
 
 		Eventually(func(g Gomega) {
@@ -623,10 +623,10 @@ var _ = Describe("the AWS identity hub", func() {
 
 	It("deletes the association of a ServiceAccount that leaves the request", func() {
 		ns := newNamespace()
-		request := hubRequest(podIdentity.registration, ns, "orders-es-es")
+		request := hubRequest(podIdentity.registration, ns, "orders-search-es")
 		readyRequest(request)
 		Eventually(func(g Gomega) {
-			g.Expect(associationsIn(podIdentity, ns)).To(ConsistOf("orders-camunda", "orders-es-es"))
+			g.Expect(associationsIn(podIdentity, ns)).To(ConsistOf("orders-camunda", "orders-search-es"))
 		}, timeout).Should(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -642,7 +642,7 @@ var _ = Describe("the AWS identity hub", func() {
 
 	It("keeps one Pod Identity association for each ServiceAccount", func() {
 		ns := newNamespace()
-		request := hubRequest(podIdentity.registration, ns, "orders-es-es")
+		request := hubRequest(podIdentity.registration, ns, "orders-search-es")
 		readyRequest(request)
 
 		Eventually(func(g Gomega) {
@@ -659,7 +659,7 @@ var _ = Describe("the AWS identity hub", func() {
 					sas = append(sas, a.ServiceAccount)
 				}
 			}
-			g.Expect(sas).To(ConsistOf("orders-camunda", "orders-es-es"))
+			g.Expect(sas).To(ConsistOf("orders-camunda", "orders-search-es"))
 		}, timeout).Should(Succeed())
 
 		Expect(k8s.Delete(ctx, request)).To(Succeed())
@@ -746,9 +746,9 @@ var _ = Describe("a Grant sync that fails", Serial, func() {
 		iamFake, eksFake := awsfake.NewIAM(), awsfake.NewEKS()
 		h, stop := startHub(awskit.ModePodIdentity, "aws-pod-identity-"+ns, "camunda", iamFake, eksFake)
 		DeferCleanup(stop)
-		request := hubRequest(h.registration, ns, "orders-es-es")
+		request := hubRequest(h.registration, ns, "orders-search-es")
 		readyRequest(request)
-		Expect(associationsIn(h, ns)).To(ConsistOf("orders-camunda", "orders-es-es"))
+		Expect(associationsIn(h, ns)).To(ConsistOf("orders-camunda", "orders-search-es"))
 
 		for range 1000 {
 			iamFake.FailNext("ListRolePolicies", errors.New("the policies cannot be listed"))
@@ -947,7 +947,7 @@ var _ = Describe("a change of the role name prefix", Serial, func() {
 		s := newRenameSetup(awskit.ModeIRSA, "aws-irsa-")
 		s.putRole(awskit.RoleName("team-b", issuer, s.namespace, "orders"), "another-uid")
 		s.update(func(r *pluginsv1alpha1.PluginRequest) {
-			r.Spec.Target.AdditionalServiceAccounts = []string{"orders-es-es"}
+			r.Spec.Target.AdditionalServiceAccounts = []string{"orders-search-es"}
 		})
 
 		s.startNewHub()
@@ -957,7 +957,7 @@ var _ = Describe("a change of the role name prefix", Serial, func() {
 			g.Expect(ok).To(BeTrue(), "the old role stays")
 			g.Expect(subjects(g, old)).To(ConsistOf(
 				"system:serviceaccount:"+s.namespace+":orders-camunda",
-				"system:serviceaccount:"+s.namespace+":orders-es-es",
+				"system:serviceaccount:"+s.namespace+":orders-search-es",
 			))
 			got := read(g, s.request.DeepCopy())
 			g.Expect(conditionOf(got.Status.Conditions, v1.ConditionReady).Reason).

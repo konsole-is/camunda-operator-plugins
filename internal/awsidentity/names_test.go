@@ -29,10 +29,10 @@ import (
 func TestServiceAccountsJoinsTheTargetNames(t *testing.T) {
 	got := serviceAccounts(pluginsv1alpha1.TargetRef{
 		ServiceAccountName:        "orders-camunda",
-		AdditionalServiceAccounts: []string{"orders-pg-postgres", "orders-es-es", "orders-camunda", ""},
+		AdditionalServiceAccounts: []string{"orders-pg-postgres", "orders-search-es", "orders-camunda", ""},
 	})
 
-	assert.Equal(t, []string{"orders-camunda", "orders-es-es", "orders-pg-postgres"}, got)
+	assert.Equal(t, []string{"orders-camunda", "orders-pg-postgres", "orders-search-es"}, got)
 }
 
 func TestServiceAccountsOfATargetWithoutNamesIsEmpty(t *testing.T) {
