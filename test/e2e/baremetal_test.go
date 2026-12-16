@@ -74,7 +74,6 @@ var _ = Describe("the bare-metal journey", Ordered, Label(labelBareMetal), func(
 			basicPlatform(fixtureName),
 			release(fixtureName),
 			clusterPreset(fixtureName),
-			elasticsearchPreset(fixtureName),
 			bareMetalEnvironment(),
 			environmentNamespace(bareMetal, bareMetal),
 			bareMetalClaim(),
@@ -120,11 +119,11 @@ var _ = Describe("the bare-metal journey", Ordered, Label(labelBareMetal), func(
 	})
 
 	It("completes a backup into the bucket of the rustfs-bucket plugin", func() {
-		createAll(&v1.LogicalBackupElasticsearch{
+		createAll(&v1.LogicalBackupSearch{
 			ObjectMeta: metav1.ObjectMeta{Name: backupName, Namespace: bareMetal},
-			Spec:       v1.LogicalBackupElasticsearchSpec{ClusterRef: v1.ClusterRef{Name: cluster.Name}},
+			Spec:       v1.LogicalBackupSearchSpec{ClusterRef: v1.ClusterRef{Name: cluster.Name}},
 		})
-		var backup v1.LogicalBackupElasticsearch
+		var backup v1.LogicalBackupSearch
 		Eventually(func(g Gomega) {
 			g.Expect(k8s.Get(ctx, client.ObjectKey{Namespace: bareMetal, Name: backupName}, &backup)).To(Succeed())
 			if backup.Status.Phase == v1.LogicalBackupFailed {
@@ -169,17 +168,20 @@ func bareMetalEnvironment() *fleetv1alpha1.Environment {
 		Spec: fleetv1alpha1.EnvironmentSpec{
 			PlatformConfigRef: fixtureName,
 			Presets: fleetv1alpha1.EnvironmentPresets{
-				CamundaCluster:       []string{fixtureName},
-				ElasticsearchCluster: []string{fixtureName},
+				CamundaCluster: []string{fixtureName},
 			},
-			Releases: &fleetv1alpha1.EnvironmentReleases{Allowed: []string{fixtureName}, Default: fixtureName},
+			SearchServerClasses: []string{searchServerClass},
+			Releases: &fleetv1alpha1.EnvironmentReleases{
+				Allowed: []string{fixtureName},
+				Default: fixtureName,
+			},
 			Sections: map[string]fleetv1alpha1.SectionPolicy{
 				sectionBackupStorage:    onlyRegistration(registrationRustFS),
 				sectionAccess:           onlyRegistration(registrationGateway),
-				sectionSecondaryStorage: onlyRegistration(registrationElasticsearch),
+				sectionSecondaryStorage: onlyRegistration(registrationSearchServer),
 			},
 			Parameters: map[string]fleetv1alpha1.ParameterPolicies{
-				registrationElasticsearch: {"preset": fixedParameter(fixtureName)},
+				registrationSearchServer: searchServerParameters(),
 			},
 		},
 	}
@@ -193,7 +195,7 @@ func bareMetalClaim() *fleetv1alpha1.CamundaClusterClaim {
 			Plugins: []fleetv1alpha1.PluginSelection{
 				{Section: sectionBackupStorage, Registration: registrationRustFS},
 				{Section: sectionAccess, Registration: registrationGateway},
-				{Section: sectionSecondaryStorage, Registration: registrationElasticsearch},
+				{Section: sectionSecondaryStorage, Registration: registrationSearchServer},
 			},
 		},
 	}

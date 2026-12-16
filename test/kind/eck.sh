@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the ECK CRDs and the ECK operator, which run the Elasticsearch of
-# an ElasticsearchCluster, and waits until the operator is up.
+# a SearchServer of the class eck, and waits until the operator is up.
 #
 # Usage: eck.sh
 #

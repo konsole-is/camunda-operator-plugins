@@ -253,14 +253,14 @@ var _ = Describe("drift of a role", Serial, func() {
 
 		Eventually(func(g Gomega) {
 			got := read(g, s.request.DeepCopy())
-			got.Spec.Target.AdditionalServiceAccounts = []string{"orders-es-es"}
+			got.Spec.Target.AdditionalServiceAccounts = []string{"orders-search-es"}
 			g.Expect(k8s.Update(ctx, got)).To(Succeed())
 		}, timeout).Should(Succeed())
 		Expect(k8s.Create(ctx, grantFor(s.other, "orders-backup-read-2", readFragment))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			role := roleOf(g, s.hub, s.namespace)
-			g.Expect(subjects(g, role)).To(ContainElement("system:serviceaccount:" + s.namespace + ":orders-es-es"))
+			g.Expect(subjects(g, role)).To(ContainElement("system:serviceaccount:" + s.namespace + ":orders-search-es"))
 			g.Expect(role.InlinePolicies).To(HaveKey("grant-orders-backup-read-2"))
 		}, timeout).Should(Succeed())
 		expectNoDriftCorrected(s.namespace)

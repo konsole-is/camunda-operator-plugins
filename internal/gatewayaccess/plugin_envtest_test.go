@@ -353,7 +353,7 @@ var _ = Describe("the gateway-access plugin", func() {
 
 	It("refuses a target kind that it does not serve", func() {
 		ns := newNamespace()
-		target := pluginsv1alpha1.TargetRef{Kind: "ElasticsearchCluster", Name: "search"}
+		target := pluginsv1alpha1.TargetRef{Kind: "SearchServer", Name: "search"}
 		request := accessRequest(ns, "search-access", target, gatewayParams())
 		Expect(k8s.Create(ctx, request)).To(Succeed())
 

@@ -99,7 +99,7 @@ jobs:
           kubectl describe nodes || true
           kubectl get pods -A -o wide || true
           kubectl get camundaclusterclaims,pluginrequests,pluginregistrations,grants -A -o yaml || true
-          kubectl get camundaclusters,elasticsearchclusters,logicalbackupelasticsearches,objectstorageconfigs -A -o yaml || true
+          kubectl get camundaclusters,searchservers,logicalbackupsearches,objectstorageconfigs -A -o yaml || true
           kubectl get gateways,httproutes,grpcroutes -A -o yaml || true
           kubectl get events -A --sort-by=.lastTimestamp || true
           # The claim of the journey and its cluster live in the namespace bare-metal.
@@ -209,7 +209,7 @@ jobs:
         run: |
           kubectl get pods -A -o wide || true
           kubectl get camundaclusterclaims,pluginrequests,pluginregistrations,grants -A -o yaml || true
-          kubectl get camundaclusters,elasticsearchclusters,objectstorageconfigs -A -o yaml || true
+          kubectl get camundaclusters,searchservers,objectstorageconfigs -A -o yaml || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -200 || true
           # The claim of the journey and its cluster live in the namespace aws.
           for pod in $(kubectl get pods -n aws -o name 2> /dev/null); do

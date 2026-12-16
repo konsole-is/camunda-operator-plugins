@@ -127,7 +127,7 @@ jobs:
           kubectl get nodes || true
           kubectl get pods -A -o wide || true
           kubectl get camundaclusterclaims,pluginrequests,pluginregistrations,grants -A -o yaml || true
-          kubectl get camundaclusters,elasticsearchclusters,storageclasses,pvc,pv -A -o yaml || true
+          kubectl get camundaclusters,searchservers,storageclasses,pvc,pv -A -o yaml || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -200 || true
           # The claim of the journey and its cluster live in the namespace eks.
           for pod in $(kubectl get pods -n eks -o name 2> /dev/null); do
