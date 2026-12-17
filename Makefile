@@ -213,7 +213,7 @@ CONFORMANCE_SET ?=
 # CONFORMANCE_REPORT is the JUnit report of conformance-kind.
 CONFORMANCE_REPORT ?= $(LOCALBIN)/conformance/$(PLUGIN)$(if $(CONFORMANCE_SET),-$(CONFORMANCE_SET)).xml
 # renovate: datasource=github-releases depName=envoyproxy/gateway
-ENVOY_GATEWAY_VERSION ?= v1.10.0
+ENVOY_GATEWAY_VERSION ?= v1.10.1
 # renovate: datasource=docker depName=rustfs/rustfs
 RUSTFS_VERSION ?= 1.0.7
 # CERT_MANAGER_VERSION and POD_IDENTITY_WEBHOOK_VERSION are the releases that
