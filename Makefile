@@ -222,7 +222,7 @@ RUSTFS_VERSION ?= 1.0.7
 # renovate: datasource=github-releases depName=cert-manager/cert-manager
 CERT_MANAGER_VERSION ?= v1.21.3
 # renovate: datasource=github-tags depName=aws/amazon-eks-pod-identity-webhook
-POD_IDENTITY_WEBHOOK_VERSION ?= v0.6.19
+POD_IDENTITY_WEBHOOK_VERSION ?= v0.6.20
 # JOURNEY is the journey that journey-kind runs, a directory of test/e2e/.
 JOURNEY ?= bare-metal
 # JOURNEY_REPORT is the JUnit report of journey-kind.
