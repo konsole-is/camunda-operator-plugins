@@ -230,7 +230,7 @@ JOURNEY_REPORT ?= $(LOCALBIN)/journeys/$(JOURNEY).xml
 # CAMUNDA_MINORS are the Camunda minors that each journey runs on in CI, one
 # job for each. A minor needs test/e2e/matrix/<minor>.env in the operator
 # commit of go.mod. See CONTRIBUTING.md.
-CAMUNDA_MINORS := 8.9
+CAMUNDA_MINORS := 8.9 8.10
 # CAMUNDA_MINOR is the Camunda minor of journey-kind. The versions come from
 # the matrix file of that minor in the operator checkout.
 CAMUNDA_MINOR ?= $(firstword $(CAMUNDA_MINORS))
